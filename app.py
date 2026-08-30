@@ -4,6 +4,7 @@ Kildear Social Network — Полная версия с исправленным
 А также: система жалоб, модераторский интерфейс, IP-блокировка, фильтр спама,
 премодерация для новых пользователей, упоминания, кнопки "Поделиться".
 ДОБАВЛЕНО: СКВОЗНОЕ ШИФРОВАНИЕ СООБЩЕНИЙ (RSA+AES) С ИСПОЛЬЗОВАНИЕМ FORGE.JS
+ДОБАВЛЕНО: ОТПРАВКА ФОТОГРАФИЙ В МЕССЕНДЖЕРЕ, ГРУППАХ И КАНАЛАХ С СЖАТИЕМ
 """
 
 import os
@@ -48,11 +49,6 @@ from markupsafe import escape
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app.config['CSRF_TRUSTED_ORIGINS'] = [
-    'http://kildear.ru',
-    'https://kildear.ru',
-    'https://www.kildear.ru',
-]
 # ──────────────────────────────────────────────────────────────────────────────
 #  App Configuration
 # ──────────────────────────────────────────────────────────────────────────────
@@ -429,8 +425,40 @@ def save_custom_file(file: FileStorage, subfolder: str) -> Optional[str]:
         return None
 
 
+# =================================================================
+# НОВОЕ: Функция сжатия изображения
+# =================================================================
+def compress_image(file: FileStorage, max_width: int = 1200, max_height: int = 1200, quality: int = 85) -> Optional[BytesIO]:
+    """Сжимает изображение, изменяя размер и качество, возвращает BytesIO"""
+    try:
+        img = Image.open(file)
+        # Конвертируем в RGB, если нужно (для JPEG)
+        if img.mode in ('RGBA', 'LA', 'P'):
+            img = img.convert('RGB')
+        # Изменяем размер пропорционально
+        img.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
+        # Сохраняем в BytesIO
+        output = BytesIO()
+        # Определяем формат по расширению файла, но лучше сохранять как JPEG для сжатия
+        ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else 'jpg'
+        if ext in ('png', 'gif', 'webp'):
+            # Для этих форматов сохраняем с оптимизацией
+            img.save(output, format=ext.upper(), optimize=True, quality=quality)
+        else:
+            # Для остальных (включая jpg) сохраняем как JPEG
+            img.save(output, format='JPEG', quality=quality, optimize=True)
+        output.seek(0)
+        return output
+    except Exception as e:
+        logger.error(f"Error compressing image: {e}")
+        return None
+
+
+# =================================================================
+# ИЗМЕНЕНО: save_file теперь сжимает изображения
+# =================================================================
 def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
-    """Безопасное сохранение файла (медиа для постов)"""
+    """Безопасное сохранение файла (медиа для постов/сообщений) с автоматическим сжатием изображений"""
     if not file or not file.filename:
         return None
     try:
@@ -438,8 +466,14 @@ def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
         if not safe_filename:
             return None
         ext = safe_filename.rsplit('.', 1)[1].lower() if '.' in safe_filename else ''
-        if not ext or ext not in ALLOWED_VIDEO:
+        if not ext:
             return None
+        # Определяем тип
+        is_image = ext in ALLOWED_IMAGE
+        is_video = ext in ALLOWED_VIDEO
+        if not is_image and not is_video:
+            return None
+
         new_filename = f"{uuid.uuid4().hex}.{ext}"
         try:
             upload_path = safe_path_join(app.config['UPLOAD_FOLDER'], subfolder)
@@ -447,7 +481,20 @@ def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
             return None
         os.makedirs(upload_path, exist_ok=True)
         file_path = os.path.join(upload_path, new_filename)
-        file.save(file_path)
+
+        if is_image:
+            # Сжимаем изображение
+            compressed = compress_image(file)
+            if compressed:
+                with open(file_path, 'wb') as f:
+                    f.write(compressed.getvalue())
+            else:
+                # Если сжатие не удалось, сохраняем оригинал
+                file.save(file_path)
+        else:
+            # Видео сохраняем как есть
+            file.save(file_path)
+
         if is_render:
             return f"/uploads/{subfolder}/{new_filename}"
         else:
@@ -1183,6 +1230,9 @@ class Comment(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+# =================================================================
+# ИЗМЕНЕНО: Модель Message — добавлено поле media_type
+# =================================================================
 class Message(db.Model):
     __tablename__ = 'message'
 
@@ -1191,6 +1241,7 @@ class Message(db.Model):
     receiver_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     content = db.Column(db.Text, default="")
     media_url = db.Column(db.String(300), default="")
+    media_type = db.Column(db.String(20), default="text")          # НОВОЕ: тип медиа (image, video, text)
     is_read = db.Column(db.Boolean, default=False)
     is_deleted = db.Column(db.Boolean, default=False)
     is_edited = db.Column(db.Boolean, default=False)
@@ -3402,6 +3453,9 @@ def api_get_conversations():
     return jsonify({"conversations": conversations})
 
 
+# =================================================================
+# ИЗМЕНЕНО: api_get_messages — возвращаем media_type
+# =================================================================
 @app.route("/api/messages/<username>")
 @login_required
 def api_get_messages(username):
@@ -3426,6 +3480,7 @@ def api_get_messages(username):
             "sender_avatar": m.sender.avatar_url,
             "content": m.content,  # может быть зашифрован
             "media_url": m.media_url,
+            "media_type": m.media_type,  # НОВОЕ: тип медиа
             "is_read": m.is_read, "is_edited": m.is_edited, "edit_count": m.edit_count,
             "reply_to_id": m.reply_to_id,
             "reply_to": {
@@ -3441,6 +3496,10 @@ def api_get_messages(username):
     })
 
 
+# =================================================================
+# ИЗМЕНЕНО: api_send_message — добавлена поддержка медиа-файлов (JSON)
+#             оставлен для совместимости, но рекомендуется использовать send_image
+# =================================================================
 @app.route("/api/messages/<username>/send", methods=["POST"])
 @login_required
 @limiter.limit("120 per minute")
@@ -3520,6 +3579,77 @@ def api_send_message(username):
             "is_encrypted": msg.is_encrypted,
             "encrypted_key": msg.encrypted_key,
             "iv": msg.iv,
+        }
+    })
+
+
+# =================================================================
+# НОВОЕ: отправка изображения в чат (multipart/form-data)
+# =================================================================
+@app.route("/api/messages/<username>/send_image", methods=["POST"])
+@login_required
+@limiter.limit("60 per minute")
+def api_send_image(username):
+    if not safe_validate_username(username):
+        return jsonify({"error": "Invalid username"}), 400
+    partner = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
+    if current_user.is_blocked(partner):
+        return jsonify({"error": "Cannot send message to blocked user"}), 403
+
+    if 'image' not in request.files:
+        return jsonify({"error": "No image file provided"}), 400
+    file = request.files['image']
+    if file.filename == '':
+        return jsonify({"error": "Empty filename"}), 400
+
+    # Сохраняем изображение с сжатием через save_file
+    media_url = save_file(file, "chat_images")  # используем подпапку chat_images
+    if not media_url:
+        return jsonify({"error": "Invalid image format or save error"}), 400
+
+    # Создаём сообщение с медиа
+    msg = Message(
+        sender_id=current_user.id,
+        receiver_id=partner.id,
+        content="",  # можно добавить текст, но оставим пустым
+        media_url=media_url,
+        media_type="image",
+        is_encrypted=False  # изображения пока не шифруем
+    )
+    db.session.add(msg)
+    db.session.commit()
+
+    # Уведомление
+    notif = Notification(user_id=partner.id, from_user_id=current_user.id, type="message",
+                         text=f"{current_user.username} sent you an image")
+    db.session.add(notif)
+    db.session.commit()
+
+    room = "_".join(sorted([str(current_user.id), str(partner.id)]))
+    socketio.emit("new_message", {
+        "id": msg.id,
+        "sender_id": current_user.id,
+        "sender_username": current_user.username,
+        "sender_avatar": current_user.avatar_url,
+        "content": "",
+        "media_url": msg.media_url,
+        "media_type": "image",
+        "created_at": msg.created_at.isoformat(),
+        "time": msg.created_at.strftime("%H:%M")
+    }, room=room)
+
+    return jsonify({
+        "success": True,
+        "message": {
+            "id": msg.id,
+            "sender_id": msg.sender_id,
+            "sender_username": current_user.username,
+            "sender_avatar": current_user.avatar_url,
+            "content": "",
+            "media_url": msg.media_url,
+            "media_type": "image",
+            "created_at": msg.created_at.isoformat(),
+            "time": msg.created_at.strftime("%H:%M")
         }
     })
 
@@ -3898,7 +4028,7 @@ def create_post():
                 media_url = save_file(media_file, "videos") or ""
                 media_type = "video"
             elif ext in ALLOWED_IMAGE:
-                media_url = save_file(media_file, "images") or ""
+                media_url = save_file(media_file, "images") or ""  # save_file теперь сжимает
                 media_type = "image" if media_url else "text"
             else:
                 flash(f"Неподдерживаемый тип файла", "error")
@@ -4397,6 +4527,9 @@ def admin_database():
     return render_template("admin/database.html", tables=tables, db_size=db_size)
 
 
+# =================================================================
+# ИЗМЕНЕНО: group_post — теперь использует save_file с сжатием
+# =================================================================
 @app.route("/groups/<slug>/post", methods=["POST"])
 @login_required
 @limiter.limit("30 per hour")
@@ -4416,7 +4549,7 @@ def group_post(slug):
                 media_url = save_file(media_file, "videos") or ""
                 media_type = "video"
             elif ext in ALLOWED_IMAGE:
-                media_url = save_file(media_file, "images") or ""
+                media_url = save_file(media_file, "images") or ""   # сжатие автоматически
                 media_type = "image" if media_url else "text"
     p = GroupPost(group_id=g.id, user_id=current_user.id, content=content, media_url=media_url or "",
                   media_type=media_type)
@@ -4528,6 +4661,9 @@ def subscribe_channel(slug):
     return jsonify({"subscribed": subscribed, "count": c.sub_count})
 
 
+# =================================================================
+# ИЗМЕНЕНО: channel_publish — использует save_file с сжатием
+# =================================================================
 @app.route("/channels/<slug>/publish", methods=["POST"])
 @login_required
 @limiter.limit("20 per hour")
@@ -4547,7 +4683,7 @@ def channel_publish(slug):
                 media_url = save_file(media_file, "videos") or ""
                 media_type = "video"
             elif ext in ALLOWED_IMAGE:
-                media_url = save_file(media_file, "images") or ""
+                media_url = save_file(media_file, "images") or ""  # сжатие
                 media_type = "image" if media_url else "text"
     p = ChannelPost(channel_id=c.id, content=content, media_url=media_url or "", media_type=media_type)
     db.session.add(p)
@@ -5008,6 +5144,18 @@ def run_migrations():
                     db.session.execute(text('ALTER TABLE user ADD COLUMN encrypted_private_key TEXT'))
                 logger.info("➕ Добавлены колонки public_key, encrypted_private_key в user")
 
+        # =================================================================
+        # НОВАЯ МИГРАЦИЯ: добавляем media_type в message
+        # =================================================================
+        if 'message' in tables:
+            columns = [col['name'] for col in inspector.get_columns('message')]
+            if 'media_type' not in columns:
+                if is_render:
+                    db.session.execute(text("ALTER TABLE message ADD COLUMN media_type VARCHAR(20) DEFAULT 'text'"))
+                else:
+                    db.session.execute(text("ALTER TABLE message ADD COLUMN media_type VARCHAR(20) DEFAULT 'text'"))
+                logger.info("➕ Добавлена колонка media_type в message")
+
         db.session.commit()
         logger.info("🎉 Миграция базы данных завершена успешно!")
     except Exception as e:
@@ -5255,6 +5403,12 @@ if __name__ == "__main__":
     print("   ✅ Шифрование сообщений на клиенте (с помощью forge.js)")
     print("   ✅ Расшифровка на клиенте приватным ключом")
     print("   ✅ Сервер не может прочитать содержимое переписки")
+    print("=" * 70)
+    print("📝 НОВЫЕ ФУНКЦИИ (ОТПРАВКА ФОТО С СЖАТИЕМ):")
+    print("   ✅ Отправка фотографий в личных сообщениях")
+    print("   ✅ Отправка фотографий в группах")
+    print("   ✅ Отправка фотографий в каналах")
+    print("   ✅ Автоматическое сжатие изображений (макс. 1200x1200, качество 85)")
     print("=" * 70)
     print("📝 Для остановки нажмите Ctrl+C")
     print("=" * 70 + "\n")
