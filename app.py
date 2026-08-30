@@ -28,7 +28,7 @@ from typing import Optional, Dict, Any, List
 import requests
 from flask import (Flask, render_template, request, redirect, url_for,
                    flash, jsonify, abort, session, send_from_directory,
-                   make_response, Response, send_file)
+                   make_response, Response)
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import (LoginManager, UserMixin, login_user, logout_user,
                          login_required, current_user)
@@ -48,22 +48,27 @@ from markupsafe import escape
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+app.config['CSRF_TRUSTED_ORIGINS'] = [
+    'http://kildear.ru',
+    'https://kildear.ru',
+    'https://www.kildear.ru',
+]
 # ──────────────────────────────────────────────────────────────────────────────
 #  App Configuration
 # ──────────────────────────────────────────────────────────────────────────────
 app = Flask(__name__)
 
 # Определяем окружение
-is_production = os.environ.get('RENDER') == 'true' or os.environ.get('FLASK_ENV') == 'production'
-is_render = os.environ.get('RENDER') == 'true'
+is_production = os.environ.get('FLASK_ENV') == 'production'
+is_render = False
 is_windows = platform.system() == 'Windows'
 
 # Определяем базовую директорию
 basedir = os.path.abspath(os.path.dirname(__file__))
 
-# Настройка базы данных
-if is_render:
-    database_url = os.environ.get('DATABASE_URL', '')
+# Настройка базы данных (всегда используем PostgreSQL)
+database_url = os.environ.get('DATABASE_URL', '')
+if database_url:
     if database_url.startswith('postgres://'):
         database_url = database_url.replace('postgres://', 'postgresql://', 1)
     if '?' in database_url:
@@ -71,7 +76,8 @@ if is_render:
     else:
         SQLALCHEMY_DATABASE_URI = database_url + '?sslmode=require'
 else:
-    SQLALCHEMY_DATABASE_URI = 'sqlite:///' + os.path.join(basedir, 'instance', 'kildear.db')
+    # Локальный PostgreSQL
+    SQLALCHEMY_DATABASE_URI = 'postgresql://kildear_user:kildear_secure_password_123@localhost/kildear_db'
 
 # Настройки для загрузки файлов
 if is_render:
@@ -502,14 +508,14 @@ def notify_mentions(text: str, author, post_id: int = None, comment_id: int = No
                 from_user_id=author.id,
                 type=type,
                 post_id=post_id,
-                text=f"{author.username} упомянул вас в {'посте' if type == 'mention' else 'комментарии'}"
+                text=f"{author.username} упомянул вас в {'посте' if type=='mention' else 'комментарии'}"
             )
             db.session.add(notif)
             send_notification(mentioned.id, {
                 "type": type,
                 "from_user": {"id": author.id, "username": author.username, "avatar": author.avatar_url},
                 "post_id": post_id,
-                "text": f"{author.username} упомянул вас в {'посте' if type == 'mention' else 'комментарии'}"
+                "text": f"{author.username} упомянул вас в {'посте' if type=='mention' else 'комментарии'}"
             })
     db.session.commit()
 
@@ -547,7 +553,6 @@ def block_ip(ip: str, reason: str = "", duration_hours: int = 24):
         )
         db.session.add(ban)
     db.session.commit()
-
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_ФУНКЦИИ_ФИЛЬТРАЦИИ
@@ -781,9 +786,8 @@ class User(UserMixin, db.Model):
     # ================================================================
     # ДОБАВЛЕНО: ПОЛЯ ДЛЯ ШИФРОВАНИЯ
     # ================================================================
-    public_key = db.Column(db.Text, nullable=True)  # публичный RSA ключ (PEM)
-    encrypted_private_key = db.Column(db.Text,
-                                      nullable=True)  # зашифрованный паролем приватный ключ (PEM, зашифрованный AES)
+    public_key = db.Column(db.Text, nullable=True)               # публичный RSA ключ (PEM)
+    encrypted_private_key = db.Column(db.Text, nullable=True)   # зашифрованный паролем приватный ключ (PEM, зашифрованный AES)
 
     # Relationships
     following = db.relationship(
@@ -1198,8 +1202,8 @@ class Message(db.Model):
     # ================================================================
     # ДОБАВЛЕНО: ПОЛЯ ДЛЯ ШИФРОВАНИЯ
     # ================================================================
-    encrypted_key = db.Column(db.Text, nullable=True)  # зашифрованный RSA-ключ AES (base64)
-    iv = db.Column(db.String(44), nullable=True)  # вектор инициализации AES (base64)
+    encrypted_key = db.Column(db.Text, nullable=True)    # зашифрованный RSA-ключ AES (base64)
+    iv = db.Column(db.String(44), nullable=True)         # вектор инициализации AES (base64)
     is_encrypted = db.Column(db.Boolean, default=False)  # флаг шифрования
 
     # Relationships - исправлено
@@ -1334,7 +1338,6 @@ class IPBan(db.Model):
     expires_at = db.Column(db.DateTime, nullable=True)
     is_active = db.Column(db.Boolean, default=True)
 
-
 class SpamPattern(db.Model):
     """Спам-слова и регулярные выражения для автоматической фильтрации"""
     __tablename__ = 'spam_pattern'
@@ -1342,7 +1345,6 @@ class SpamPattern(db.Model):
     pattern = db.Column(db.String(200), nullable=False, unique=True)
     is_regex = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
-
 
 class PendingPost(db.Model):
     """Посты, ожидающие премодерации (для новых пользователей)"""
@@ -1360,7 +1362,6 @@ class PendingPost(db.Model):
     user = db.relationship('User', foreign_keys=[user_id])
     moderator = db.relationship('User', foreign_keys=[moderated_by])
 
-
 class PendingComment(db.Model):
     """Комментарии, ожидающие премодерации"""
     __tablename__ = 'pending_comment'
@@ -1376,7 +1377,6 @@ class PendingComment(db.Model):
     user = db.relationship('User', foreign_keys=[user_id])
     post = db.relationship('Post', foreign_keys=[post_id])
     moderator = db.relationship('User', foreign_keys=[moderated_by])
-
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_НОВЫЕ_МОДЕЛИ
@@ -1537,7 +1537,6 @@ def admin_required(f):
         if not current_user.is_authenticated or not current_user.is_admin:
             abort(403)
         return f(*args, **kwargs)
-
     return decorated_function
 
 
@@ -1553,9 +1552,7 @@ def moderator_required(f):
         if not (current_user.is_moderator or current_user.is_admin):
             abort(403)
         return f(*args, **kwargs)
-
     return decorated_function
-
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_МОДЕРАТОРСКИЙ_ДЕКОРАТОР
@@ -2217,341 +2214,118 @@ def remove_custom_cover():
 #  Admin Routes
 # ──────────────────────────────────────────────────────────────────────────────
 
-# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ДЛЯ УПРАВЛЕНИЯ БД ---
-
-def get_db_backup_list() -> List[Dict[str, Any]]:
-    """Получение списка доступных резервных копий с информацией о них"""
-    backups = []
-    backup_dir = os.path.join(basedir, 'instance')
-    if not os.path.exists(backup_dir):
-        return backups
-
-    for filename in os.listdir(backup_dir):
-        if filename.endswith('.db') and filename != 'kildear.db':
-            filepath = os.path.join(backup_dir, filename)
-            stat = os.stat(filepath)
-            backups.append({
-                'filename': filename,
-                'size': stat.st_size,
-                'size_mb': round(stat.st_size / (1024 * 1024), 2),
-                'created_at': datetime.fromtimestamp(stat.st_ctime),
-                'modified_at': datetime.fromtimestamp(stat.st_mtime)
-            })
-    backups.sort(key=lambda x: x['created_at'], reverse=True)
-    return backups
-
-
-def get_db_info() -> Dict[str, Any]:
-    """Получение информации о текущей БД"""
-    db_path = os.path.join(basedir, 'instance', 'kildear.db')
-    info = {
-        'type': 'PostgreSQL' if is_render else 'SQLite',
-        'path': db_path,
-        'exists': os.path.exists(db_path),
-        'size': 0,
-        'size_mb': 0
-    }
-    if os.path.exists(db_path):
-        stat = os.stat(db_path)
-        info['size'] = stat.st_size
-        info['size_mb'] = round(stat.st_size / (1024 * 1024), 2)
-        info['modified_at'] = datetime.fromtimestamp(stat.st_mtime)
-    return info
-
-
-def verify_db_password(password: str) -> bool:
-    """Проверка пароля для доступа к БД"""
-    db_password = os.environ.get('DB_ADMIN_PASSWORD', '')
-    if not db_password:
-        # Если пароль не установлен, проверяем пароль администратора
-        admin = User.query.filter_by(username='admin').first()
-        if admin and admin.check_password(password):
-            return True
-    return password == db_password
-
-
-# --- ЭНДПОИНТЫ УПРАВЛЕНИЯ БД ---
-
-@app.route("/admin/database")
+@app.route("/admin/restore-backup", methods=["POST"])
 @login_required
 @admin_required
-def admin_database():
-    """Страница управления базой данных"""
-    db_info = get_db_info()
-    backups = get_db_backup_list()
-    has_password = bool(os.environ.get('DB_ADMIN_PASSWORD', ''))
-
-    return render_template(
-        "admin/database.html",
-        db_info=db_info,
-        backups=backups,
-        has_password=has_password,
-        is_render=is_render
-    )
-
-
-@app.route("/admin/database/backup", methods=["POST"])
-@login_required
-@admin_required
-def admin_backup_database():
-    """Создание резервной копии БД (требуется пароль)"""
-    password = request.form.get("password", "").strip()
-
-    if not verify_db_password(password):
-        flash("Неверный пароль! Доступ к управлению БД запрещён.", "error")
-        return redirect(url_for("admin_database"))
-
+def admin_restore_backup():
     try:
-        if is_render:
-            # Для PostgreSQL используем pg_dump
-            import subprocess
-            import tempfile
-
-            db_url = app.config['SQLALCHEMY_DATABASE_URI']
-            # Извлекаем параметры подключения
-            import re
-            match = re.search(r'postgresql://([^:]+):([^@]+)@([^:]+):(\d+)/(.+)', db_url)
-            if match:
-                user, password_db, host, port, dbname = match.groups()
-                timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-                filename = f"backup_{timestamp}.sql"
-                filepath = os.path.join(basedir, 'instance', filename)
-
-                # Выполняем pg_dump
-                cmd = [
-                    'pg_dump',
-                    f'--dbname=postgresql://{user}:{password_db}@{host}:{port}/{dbname}',
-                    '-Fc',  # Custom format
-                    '-f', filepath
-                ]
-                result = subprocess.run(cmd, capture_output=True, text=True)
-                if result.returncode != 0:
-                    raise Exception(f"pg_dump failed: {result.stderr}")
-
-                flash(f"Резервная копия создана: {filename}", "success")
-            else:
-                flash("Не удалось разобрать строку подключения к БД", "error")
-        else:
-            # Для SQLite просто копируем файл
-            db_path = os.path.join(basedir, 'instance', 'kildear.db')
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-            filename = f"backup_{timestamp}.db"
-            backup_path = os.path.join(basedir, 'instance', filename)
-
+        if 'backup_file' not in request.files:
+            flash("Файл не выбран", "error")
+            return redirect(url_for("admin_database"))
+        file = request.files['backup_file']
+        if file.filename == '':
+            flash("Файл не выбран", "error")
+            return redirect(url_for("admin_database"))
+        if not file.filename.endswith('.db'):
+            flash("Поддерживаются только файлы .db", "error")
+            return redirect(url_for("admin_database"))
+        db_path = os.path.join(basedir, 'instance', 'kildear.db')
+        if os.path.exists(db_path):
             import shutil
-            if os.path.exists(db_path):
-                shutil.copy2(db_path, backup_path)
-                flash(f"Резервная копия создана: {filename}", "success")
-            else:
-                flash("Файл базы данных не найден", "error")
-    except Exception as e:
-        logger.error(f"Backup error: {e}")
-        flash(f"Ошибка при создании резервной копии: {str(e)}", "error")
-
-    return redirect(url_for("admin_database"))
-
-
-@app.route("/admin/database/restore", methods=["POST"])
-@login_required
-@admin_required
-def admin_restore_database():
-    """Восстановление БД из резервной копии (требуется пароль)"""
-    password = request.form.get("password", "").strip()
-    filename = request.form.get("backup_file", "").strip()
-
-    if not verify_db_password(password):
-        flash("Неверный пароль! Доступ к управлению БД запрещён.", "error")
-        return redirect(url_for("admin_database"))
-
-    if not filename:
-        flash("Не выбран файл для восстановления", "error")
-        return redirect(url_for("admin_database"))
-
-    # Защита от path traversal
-    safe_filename = os.path.basename(filename)
-    if safe_filename != filename:
-        flash("Недопустимое имя файла", "error")
-        return redirect(url_for("admin_database"))
-
-    backup_path = os.path.join(basedir, 'instance', safe_filename)
-
-    if not os.path.exists(backup_path):
-        flash("Файл резервной копии не найден", "error")
-        return redirect(url_for("admin_database"))
-
-    try:
-        # Создаём автоматическую копию перед восстановлением
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        auto_backup = f"pre_restore_backup_{timestamp}.db"
-        auto_backup_path = os.path.join(basedir, 'instance', auto_backup)
-
-        current_db = os.path.join(basedir, 'instance', 'kildear.db')
-        import shutil
-        if os.path.exists(current_db):
-            shutil.copy2(current_db, auto_backup_path)
-
-        if is_render:
-            # Для PostgreSQL используем pg_restore
-            import subprocess
-
-            db_url = app.config['SQLALCHEMY_DATABASE_URI']
-            import re
-            match = re.search(r'postgresql://([^:]+):([^@]+)@([^:]+):(\d+)/(.+)', db_url)
-            if match:
-                user, password_db, host, port, dbname = match.groups()
-
-                # Восстанавливаем из дампа
-                cmd = [
-                    'pg_restore',
-                    f'--dbname=postgresql://{user}:{password_db}@{host}:{port}/{dbname}',
-                    '--clean',  # Очищаем перед восстановлением
-                    '--if-exists',
-                    backup_path
-                ]
-                result = subprocess.run(cmd, capture_output=True, text=True)
-                if result.returncode != 0:
-                    raise Exception(f"pg_restore failed: {result.stderr}")
-
-                flash(f"База данных восстановлена из {safe_filename}!", "success")
-            else:
-                flash("Не удалось разобрать строку подключения к БД", "error")
-        else:
-            # Для SQLite просто копируем файл
-            shutil.copy2(backup_path, current_db)
-            flash(f"База данных восстановлена из {safe_filename}!", "success")
+            backup_name = f"auto_backup_before_restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+            backup_path = os.path.join(basedir, 'instance', backup_name)
+            shutil.copy2(db_path, backup_path)
+            flash(f"Создана автоматическая резервная копия: {backup_name}", "info")
+        file.save(db_path)
+        flash("База данных восстановлена! Перезагрузите страницу.", "success")
     except Exception as e:
         logger.error(f"Restore error: {e}")
-        flash(f"Ошибка при восстановлении: {str(e)}", "error")
-
+        flash("Ошибка при восстановлении", "error")
     return redirect(url_for("admin_database"))
 
 
-@app.route("/admin/database/download/<filename>")
+@app.route("/admin/restore-backup/<filename>", methods=["POST"])
+@login_required
+@admin_required
+def admin_restore_backup_file(filename):
+    try:
+        safe_filename = os.path.basename(filename)
+        backup_path = os.path.join(basedir, 'instance', safe_filename)
+        if not os.path.exists(backup_path):
+            flash("Файл резервной копии не найден", "error")
+            return redirect(url_for("admin_database"))
+        db_path = os.path.join(basedir, 'instance', 'kildear.db')
+        if os.path.exists(db_path):
+            import shutil
+            auto_backup = f"auto_backup_before_restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+            auto_backup_path = os.path.join(basedir, 'instance', auto_backup)
+            shutil.copy2(db_path, auto_backup_path)
+            flash(f"Создана автоматическая резервная копия: {auto_backup}", "info")
+        import shutil
+        shutil.copy2(backup_path, db_path)
+        flash(f"База данных восстановлена из {safe_filename}!", "success")
+    except Exception as e:
+        logger.error(f"Restore from file error: {e}")
+        flash("Ошибка при восстановлении", "error")
+    return redirect(url_for("admin_database"))
+
+
+@app.route("/admin/download-backup/<filename>")
 @login_required
 @admin_required
 def admin_download_backup(filename):
-    """Скачивание резервной копии (требуется пароль)"""
-    password = request.args.get("password", "").strip()
-
-    if not verify_db_password(password):
-        flash("Неверный пароль! Доступ к скачиванию запрещён.", "error")
-        return redirect(url_for("admin_database"))
-
-    safe_filename = os.path.basename(filename)
-    backup_path = os.path.join(basedir, 'instance', safe_filename)
-
-    if not os.path.exists(backup_path):
-        flash("Файл не найден", "error")
-        return redirect(url_for("admin_database"))
-
     try:
-        return send_file(
-            backup_path,
-            as_attachment=True,
-            download_name=safe_filename,
-            mimetype='application/octet-stream'
-        )
+        safe_filename = os.path.basename(filename)
+        backup_path = os.path.join(basedir, 'instance', safe_filename)
+        if not os.path.exists(backup_path):
+            flash("Файл не найден", "error")
+            return redirect(url_for("admin_database"))
+        return send_file(backup_path, as_attachment=True, download_name=safe_filename)
     except Exception as e:
         logger.error(f"Download error: {e}")
         flash("Ошибка при скачивании", "error")
         return redirect(url_for("admin_database"))
 
 
-@app.route("/admin/database/delete/<filename>", methods=["POST"])
+@app.route("/admin/delete-backup/<filename>", methods=["POST"])
 @login_required
 @admin_required
 def admin_delete_backup(filename):
-    """Удаление резервной копии (требуется пароль)"""
-    password = request.form.get("password", "").strip()
-
-    if not verify_db_password(password):
-        flash("Неверный пароль! Доступ к управлению БД запрещён.", "error")
-        return redirect(url_for("admin_database"))
-
-    safe_filename = os.path.basename(filename)
-    backup_path = os.path.join(basedir, 'instance', safe_filename)
-
-    if not os.path.exists(backup_path):
-        flash("Файл не найден", "error")
-        return redirect(url_for("admin_database"))
-
     try:
-        os.remove(backup_path)
-        flash(f"Файл {safe_filename} удалён", "success")
+        safe_filename = os.path.basename(filename)
+        backup_path = os.path.join(basedir, 'instance', safe_filename)
+        if os.path.exists(backup_path):
+            os.remove(backup_path)
+            flash(f"Файл {safe_filename} удален", "success")
+        else:
+            flash("Файл не найден", "error")
     except Exception as e:
         logger.error(f"Delete error: {e}")
         flash("Ошибка при удалении", "error")
-
     return redirect(url_for("admin_database"))
 
 
-@app.route("/admin/database/export-json")
+@app.route("/admin/export-json")
 @login_required
 @admin_required
 def admin_export_json():
-    """Экспорт данных в JSON (требуется пароль)"""
-    password = request.args.get("password", "").strip()
-
-    if not verify_db_password(password):
-        flash("Неверный пароль! Доступ к экспорту запрещён.", "error")
-        return redirect(url_for("admin_database"))
-
     try:
         users = []
         for user in User.query.all():
             users.append({
-                "id": user.id,
-                "username": user.username,
-                "email": user.email,
-                "display_name": user.display_name,
-                "bio": user.bio,
-                "created_at": user.created_at.isoformat(),
-                "is_verified": user.is_verified,
-                "is_admin": user.is_admin,
-                "is_moderator": user.is_moderator,
-                "is_banned": user.is_banned,
-                "follower_count": user.follower_count,
-                "following_count": user.following_count,
-                "post_count": user.post_count
+                "id": user.id, "username": user.username, "email": user.email,
+                "display_name": user.display_name, "bio": user.bio,
+                "created_at": user.created_at.isoformat(), "is_verified": user.is_verified,
+                "follower_count": user.follower_count
             })
-
         posts = []
         for post in Post.query.all():
             posts.append({
-                "id": post.id,
-                "user_id": post.user_id,
-                "content": post.content,
-                "media_url": post.media_url,
-                "media_type": post.media_type,
-                "created_at": post.created_at.isoformat(),
-                "likes": post.like_count,
-                "comments": post.comment_count,
-                "views": post.views
+                "id": post.id, "user_id": post.user_id, "content": post.content,
+                "created_at": post.created_at.isoformat(), "likes": post.like_count, "comments": post.comment_count
             })
-
-        comments = []
-        for comment in Comment.query.all():
-            comments.append({
-                "id": comment.id,
-                "post_id": comment.post_id,
-                "user_id": comment.user_id,
-                "content": comment.content,
-                "created_at": comment.created_at.isoformat()
-            })
-
-        data = {
-            "exported_at": datetime.utcnow().isoformat(),
-            "database_type": "PostgreSQL" if is_render else "SQLite",
-            "statistics": {
-                "total_users": len(users),
-                "total_posts": len(posts),
-                "total_comments": len(comments)
-            },
-            "users": users,
-            "posts": posts,
-            "comments": comments
-        }
-
+        data = {"exported_at": datetime.utcnow().isoformat(), "users": users, "posts": posts,
+                "total_users": len(users), "total_posts": len(posts)}
         response = jsonify(data)
         response.headers[
             'Content-Disposition'] = f'attachment; filename=kildear_export_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json'
@@ -2560,55 +2334,6 @@ def admin_export_json():
         logger.error(f"Export error: {e}")
         flash("Ошибка при экспорте", "error")
         return redirect(url_for("admin_database"))
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-#  ОСТАВШИЕСЯ АДМИН-ЭНДПОИНТЫ
-# ──────────────────────────────────────────────────────────────────────────────
-
-@app.route("/admin/restore-backup", methods=["POST"])
-@login_required
-@admin_required
-def admin_restore_backup():
-    """Старый эндпоинт для обратной совместимости"""
-    return admin_restore_database()
-
-
-@app.route("/admin/restore-backup/<filename>", methods=["POST"])
-@login_required
-@admin_required
-def admin_restore_backup_file(filename):
-    """Старый эндпоинт для обратной совместимости"""
-    # Создаём форму с параметрами
-    form_data = {'backup_file': filename}
-    # Перенаправляем на новый эндпоинт
-    return admin_restore_database()
-
-
-@app.route("/admin/download-backup/<filename>")
-@login_required
-@admin_required
-def admin_download_backup_old(filename):
-    """Старый эндпоинт для обратной совместимости"""
-    return admin_download_backup(filename)
-
-
-@app.route("/admin/delete-backup/<filename>", methods=["POST"])
-@login_required
-@admin_required
-def admin_delete_backup_old(filename):
-    """Старый эндпоинт для обратной совместимости"""
-    # Создаём форму с паролем
-    password = request.form.get("password", "").strip()
-    return admin_delete_backup(filename)
-
-
-@app.route("/admin/export-json")
-@login_required
-@admin_required
-def admin_export_json_old():
-    """Старый эндпоинт для обратной совместимости"""
-    return admin_export_json()
 
 
 @app.route("/admin/make-admin", methods=["POST"])
@@ -2929,8 +2654,7 @@ def moderator_dashboard():
     pending_comments = PendingComment.query.filter_by(status='pending').count()
     total_reports = Report.query.count()
     recent_reports = Report.query.order_by(Report.created_at.desc()).limit(20).all()
-    pending_posts_list = PendingPost.query.filter_by(status='pending').order_by(PendingPost.created_at.asc()).limit(
-        20).all()
+    pending_posts_list = PendingPost.query.filter_by(status='pending').order_by(PendingPost.created_at.asc()).limit(20).all()
     return render_template(
         "moderator/dashboard.html",
         pending_reports=pending_reports,
@@ -2940,7 +2664,6 @@ def moderator_dashboard():
         recent_reports=recent_reports,
         pending_posts_list=pending_posts_list
     )
-
 
 @app.route("/moderator/reports")
 @login_required
@@ -2952,7 +2675,6 @@ def moderator_reports():
         query = query.filter_by(status=status)
     reports = query.order_by(Report.created_at.desc()).paginate(per_page=20, error_out=False)
     return render_template("moderator/reports.html", reports=reports, current_status=status)
-
 
 @app.route("/moderator/report/<int:report_id>", methods=["GET", "POST"])
 @login_required
@@ -2969,8 +2691,7 @@ def moderator_report_detail(report_id):
                 if user:
                     user.is_banned = True
                     # Блокируем IP нарушителя
-                    ip_history = LoginHistory.query.filter_by(user_id=user.id).order_by(
-                        LoginHistory.created_at.desc()).first()
+                    ip_history = LoginHistory.query.filter_by(user_id=user.id).order_by(LoginHistory.created_at.desc()).first()
                     if ip_history:
                         block_ip(ip_history.ip_address, reason=f"Бан за жалобу #{report.id}", duration_hours=72)
             elif report.post_id:
@@ -3005,15 +2726,12 @@ def moderator_report_detail(report_id):
         return redirect(url_for("moderator_reports"))
     return render_template("moderator/report_detail.html", report=report)
 
-
 @app.route("/moderator/pending-posts")
 @login_required
 @moderator_required
 def moderator_pending_posts():
-    posts = PendingPost.query.filter_by(status='pending').order_by(PendingPost.created_at.asc()).paginate(per_page=20,
-                                                                                                          error_out=False)
+    posts = PendingPost.query.filter_by(status='pending').order_by(PendingPost.created_at.asc()).paginate(per_page=20, error_out=False)
     return render_template("moderator/pending_posts.html", posts=posts)
-
 
 @app.route("/moderator/pending-post/<int:post_id>", methods=["POST"])
 @login_required
@@ -3057,7 +2775,6 @@ def moderator_review_pending_post(post_id):
     db.session.commit()
     return redirect(url_for("moderator_pending_posts"))
 
-
 @app.route("/moderator/spam-patterns", methods=["GET", "POST"])
 @login_required
 @moderator_required
@@ -3078,7 +2795,6 @@ def moderator_spam_patterns():
     patterns = SpamPattern.query.order_by(SpamPattern.created_at.desc()).all()
     return render_template("moderator/spam_patterns.html", patterns=patterns)
 
-
 @app.route("/moderator/spam-pattern/<int:pattern_id>/delete", methods=["POST"])
 @login_required
 @moderator_required
@@ -3088,7 +2804,6 @@ def moderator_delete_spam_pattern(pattern_id):
     db.session.commit()
     flash("Паттерн удалён", "success")
     return redirect(url_for("moderator_spam_patterns"))
-
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_МОДЕРАТОРСКИЙ_ИНТЕРФЕЙС
@@ -3220,9 +2935,23 @@ def settings_privacy():
 @app.route("/admin/backup-database", methods=["POST"])
 @login_required
 @admin_required
-def admin_backup_database_old():
-    """Старый эндпоинт для обратной совместимости"""
-    return admin_backup_database()
+def admin_backup_database():
+    try:
+        if is_render:
+            flash("Резервное копирование для PostgreSQL временно недоступно", "warning")
+        else:
+            import shutil
+            db_path = os.path.join(basedir, 'instance', 'kildear.db')
+            backup_path = os.path.join(basedir, 'instance', f'backup_{datetime.now().strftime("%Y%m%d_%H%M%S")}.db')
+            if os.path.exists(db_path):
+                shutil.copy2(db_path, backup_path)
+                flash(f"Резервная копия создана: {os.path.basename(backup_path)}", "success")
+            else:
+                flash("Файл базы данных не найден", "error")
+    except Exception as e:
+        logger.error(f"Backup error: {e}", exc_info=True)
+        flash("Ошибка при создании резервной копии", "error")
+    return redirect(url_for("admin_dashboard"))
 
 
 @app.route("/settings/chats", methods=["GET", "POST"])
@@ -4655,7 +4384,7 @@ def leave_group(slug):
 @app.route("/admin/database")
 @login_required
 @admin_required
-def admin_database_old():
+def admin_database():
     inspector = db.inspect(db.engine)
     tables = inspector.get_table_names()
     db_size = None
@@ -4910,7 +4639,6 @@ def share_post(post_id):
         "reddit": f"https://www.reddit.com/submit?url={post_url}&title={text}"
     }
     return jsonify(share_links)
-
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_ШАРИНГ
@@ -5527,13 +5255,6 @@ if __name__ == "__main__":
     print("   ✅ Шифрование сообщений на клиенте (с помощью forge.js)")
     print("   ✅ Расшифровка на клиенте приватным ключом")
     print("   ✅ Сервер не может прочитать содержимое переписки")
-    print("=" * 70)
-    print("📝 УПРАВЛЕНИЕ БАЗОЙ ДАННЫХ:")
-    print("   ✅ Создание резервных копий с защитой паролем")
-    print("   ✅ Восстановление из резервной копии с защитой паролем")
-    print("   ✅ Скачивание БД только с паролем")
-    print("   ✅ Экспорт данных в JSON с защитой паролем")
-    print("   ✅ Автоматические бэкапы перед восстановлением")
     print("=" * 70)
     print("📝 Для остановки нажмите Ctrl+C")
     print("=" * 70 + "\n")
