@@ -4,7 +4,7 @@ Kildear Social Network — Полная версия с исправленным
 А также: система жалоб, модераторский интерфейс, IP-блокировка, фильтр спама,
 премодерация для новых пользователей, упоминания, кнопки "Поделиться".
 ДОБАВЛЕНО: СКВОЗНОЕ ШИФРОВАНИЕ СООБЩЕНИЙ (RSA+AES) С ИСПОЛЬЗОВАНИЕМ FORGE.JS
-ДОБАВЛЕНО: ОТПРАВКА ФОТОГРАФИЙ В МЕССЕНДЖЕРЕ, ГРУППАХ И КАНАЛАХ С СЖАТИЕМ
+ДОБАВЛЕНО: ОТПРАВКА ФОТОГРАФИЙ В МЕССЕНДЖЕРЕ, ГРУППАХ И КАНАЛАХ С АВТОМАТИЧЕСКИМ СЖАТИЕМ
 """
 
 import os
@@ -19,6 +19,7 @@ import secrets
 import string
 import hashlib
 import hmac
+import io
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
@@ -29,7 +30,7 @@ from typing import Optional, Dict, Any, List
 import requests
 from flask import (Flask, render_template, request, redirect, url_for,
                    flash, jsonify, abort, session, send_from_directory,
-                   make_response, Response)
+                   make_response, Response, send_file)
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import (LoginManager, UserMixin, login_user, logout_user,
                          login_required, current_user)
@@ -45,9 +46,119 @@ import qrcode
 from authlib.integrations.flask_client import OAuth
 from markupsafe import escape
 
+
+# ================================================================
+# ДОБАВЛЕНЫ ФУНКЦИИ ДЛЯ СЖАТИЯ ИЗОБРАЖЕНИЙ
+# ================================================================
+
+def compress_image(image_data: bytes, max_size_mb: float = 1.0, quality: int = 75, max_dimension: int = 1920) -> bytes:
+    """
+    Сжимает изображение до указанного размера и разрешения
+
+    Args:
+        image_data: исходные данные изображения
+        max_size_mb: максимальный размер файла в МБ (по умолчанию 1 МБ)
+        quality: качество сжатия JPEG (0-100)
+        max_dimension: максимальный размер стороны в пикселях
+
+    Returns:
+        bytes: сжатые данные изображения
+    """
+    if not image_data:
+        return image_data
+
+    try:
+        img = Image.open(io.BytesIO(image_data))
+
+        # Конвертируем в RGB если нужно
+        if img.mode in ('RGBA', 'LA', 'P'):
+            img = img.convert('RGB')
+
+        # Изменяем размер если изображение слишком большое
+        width, height = img.size
+        if max(width, height) > max_dimension:
+            ratio = max_dimension / max(width, height)
+            new_width = int(width * ratio)
+            new_height = int(height * ratio)
+            img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+
+        # Сжимаем с постепенным уменьшением качества
+        output = io.BytesIO()
+        current_quality = quality
+        target_size = max_size_mb * 1024 * 1024
+
+        while current_quality > 10:
+            output.seek(0)
+            output.truncate()
+            img.save(output, format='JPEG', quality=current_quality, optimize=True, progressive=True)
+            size = output.tell()
+            if size <= target_size:
+                break
+            current_quality -= 5
+
+        return output.getvalue()
+
+    except Exception as e:
+        logger.error(f"Error compressing image: {e}")
+        return image_data
+
+
+def compress_and_save_image(file, subfolder: str, max_size_mb: float = 1.0) -> Optional[str]:
+    """
+    Сжимает и сохраняет изображение
+
+    Args:
+        file: файл изображения
+        subfolder: подпапка для сохранения
+        max_size_mb: максимальный размер файла в МБ
+
+    Returns:
+        str: URL сохраненного файла или None
+    """
+    if not file or not file.filename:
+        return None
+
+    try:
+        safe_filename = sanitize_filename(file.filename)
+        if not safe_filename:
+            return None
+
+        ext = safe_filename.rsplit('.', 1)[1].lower() if '.' in safe_filename else ''
+        if ext not in ALLOWED_IMAGE:
+            return None
+
+        file.seek(0)
+        image_data = file.read()
+
+        # Сжимаем изображение
+        compressed_data = compress_image(image_data, max_size_mb)
+
+        new_filename = f"{uuid.uuid4().hex}.jpg"  # Всегда сохраняем как JPEG
+        try:
+            upload_path = safe_path_join(app.config['UPLOAD_FOLDER'], subfolder)
+        except ValueError:
+            return None
+
+        os.makedirs(upload_path, exist_ok=True)
+        file_path = os.path.join(upload_path, new_filename)
+
+        with open(file_path, 'wb') as f:
+            f.write(compressed_data)
+
+        if is_render:
+            return f"/uploads/{subfolder}/{new_filename}"
+        else:
+            return f"/static/uploads/{subfolder}/{new_filename}"
+
+    except Exception as e:
+        logger.error(f"Error compressing and saving image: {e}")
+        return None
+
+
 # Настройка логирования
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  App Configuration
@@ -81,7 +192,8 @@ if is_render:
 else:
     UPLOAD_FOLDER = os.path.join('static', 'uploads')
 
-UPLOAD_SUBFOLDERS = ['images', 'videos', 'chat_images', 'custom_avatars', 'custom_covers']
+UPLOAD_SUBFOLDERS = ['images', 'videos', 'chat_images', 'custom_avatars', 'custom_covers', 'group_images',
+                     'channel_images']
 
 ALLOWED_IMAGE = {"png", "jpg", "jpeg", "gif", "webp"}
 ALLOWED_VIDEO = {"mp4", "webm", "mov", "avi", "mkv"}
@@ -425,40 +537,8 @@ def save_custom_file(file: FileStorage, subfolder: str) -> Optional[str]:
         return None
 
 
-# =================================================================
-# НОВОЕ: Функция сжатия изображения
-# =================================================================
-def compress_image(file: FileStorage, max_width: int = 1200, max_height: int = 1200, quality: int = 85) -> Optional[BytesIO]:
-    """Сжимает изображение, изменяя размер и качество, возвращает BytesIO"""
-    try:
-        img = Image.open(file)
-        # Конвертируем в RGB, если нужно (для JPEG)
-        if img.mode in ('RGBA', 'LA', 'P'):
-            img = img.convert('RGB')
-        # Изменяем размер пропорционально
-        img.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
-        # Сохраняем в BytesIO
-        output = BytesIO()
-        # Определяем формат по расширению файла, но лучше сохранять как JPEG для сжатия
-        ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else 'jpg'
-        if ext in ('png', 'gif', 'webp'):
-            # Для этих форматов сохраняем с оптимизацией
-            img.save(output, format=ext.upper(), optimize=True, quality=quality)
-        else:
-            # Для остальных (включая jpg) сохраняем как JPEG
-            img.save(output, format='JPEG', quality=quality, optimize=True)
-        output.seek(0)
-        return output
-    except Exception as e:
-        logger.error(f"Error compressing image: {e}")
-        return None
-
-
-# =================================================================
-# ИЗМЕНЕНО: save_file теперь сжимает изображения
-# =================================================================
 def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
-    """Безопасное сохранение файла (медиа для постов/сообщений) с автоматическим сжатием изображений"""
+    """Безопасное сохранение файла (медиа для постов)"""
     if not file or not file.filename:
         return None
     try:
@@ -466,14 +546,8 @@ def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
         if not safe_filename:
             return None
         ext = safe_filename.rsplit('.', 1)[1].lower() if '.' in safe_filename else ''
-        if not ext:
+        if not ext or ext not in ALLOWED_VIDEO:
             return None
-        # Определяем тип
-        is_image = ext in ALLOWED_IMAGE
-        is_video = ext in ALLOWED_VIDEO
-        if not is_image and not is_video:
-            return None
-
         new_filename = f"{uuid.uuid4().hex}.{ext}"
         try:
             upload_path = safe_path_join(app.config['UPLOAD_FOLDER'], subfolder)
@@ -481,20 +555,7 @@ def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
             return None
         os.makedirs(upload_path, exist_ok=True)
         file_path = os.path.join(upload_path, new_filename)
-
-        if is_image:
-            # Сжимаем изображение
-            compressed = compress_image(file)
-            if compressed:
-                with open(file_path, 'wb') as f:
-                    f.write(compressed.getvalue())
-            else:
-                # Если сжатие не удалось, сохраняем оригинал
-                file.save(file_path)
-        else:
-            # Видео сохраняем как есть
-            file.save(file_path)
-
+        file.save(file_path)
         if is_render:
             return f"/uploads/{subfolder}/{new_filename}"
         else:
@@ -555,14 +616,14 @@ def notify_mentions(text: str, author, post_id: int = None, comment_id: int = No
                 from_user_id=author.id,
                 type=type,
                 post_id=post_id,
-                text=f"{author.username} упомянул вас в {'посте' if type=='mention' else 'комментарии'}"
+                text=f"{author.username} упомянул вас в {'посте' if type == 'mention' else 'комментарии'}"
             )
             db.session.add(notif)
             send_notification(mentioned.id, {
                 "type": type,
                 "from_user": {"id": author.id, "username": author.username, "avatar": author.avatar_url},
                 "post_id": post_id,
-                "text": f"{author.username} упомянул вас в {'посте' if type=='mention' else 'комментарии'}"
+                "text": f"{author.username} упомянул вас в {'посте' if type == 'mention' else 'комментарии'}"
             })
     db.session.commit()
 
@@ -600,6 +661,7 @@ def block_ip(ip: str, reason: str = "", duration_hours: int = 24):
         )
         db.session.add(ban)
     db.session.commit()
+
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_ФУНКЦИИ_ФИЛЬТРАЦИИ
@@ -664,7 +726,8 @@ def notification_icon(notif) -> str:
     icons = {
         'like': '❤️', 'comment': '💬', 'follow': '👤', 'mention': '@',
         'group_post': '👥', 'channel_post': '📢', 'missed_call': '📞',
-        'incoming_call': '📞', 'voice_message': '🎤', 'message': '💬'
+        'incoming_call': '📞', 'voice_message': '🎤', 'message': '💬',
+        'chat_photo': '📷'
     }
     return icons.get(notif.type, '🔔')
 
@@ -691,6 +754,8 @@ def notification_text(notif) -> str:
         return f"Voice message from {notif.from_user.username}"
     elif notif.type == 'message':
         return f"New message from {notif.from_user.username}"
+    elif notif.type == 'chat_photo':
+        return f"New photo from {notif.from_user.username}"
     return "New notification"
 
 
@@ -833,8 +898,9 @@ class User(UserMixin, db.Model):
     # ================================================================
     # ДОБАВЛЕНО: ПОЛЯ ДЛЯ ШИФРОВАНИЯ
     # ================================================================
-    public_key = db.Column(db.Text, nullable=True)               # публичный RSA ключ (PEM)
-    encrypted_private_key = db.Column(db.Text, nullable=True)   # зашифрованный паролем приватный ключ (PEM, зашифрованный AES)
+    public_key = db.Column(db.Text, nullable=True)  # публичный RSA ключ (PEM)
+    encrypted_private_key = db.Column(db.Text,
+                                      nullable=True)  # зашифрованный паролем приватный ключ (PEM, зашифрованный AES)
 
     # Relationships
     following = db.relationship(
@@ -1091,6 +1157,7 @@ class UserSettings(db.Model):
     notify_calls = db.Column(db.Boolean, default=True)
     notify_group_posts = db.Column(db.Boolean, default=True)
     notify_channel_posts = db.Column(db.Boolean, default=True)
+    notify_chat_photos = db.Column(db.Boolean, default=True)
     sound_enabled = db.Column(db.Boolean, default=True)
     sound_volume = db.Column(db.Integer, default=70)
     call_sound_enabled = db.Column(db.Boolean, default=True)
@@ -1230,9 +1297,6 @@ class Comment(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
-# =================================================================
-# ИЗМЕНЕНО: Модель Message — добавлено поле media_type
-# =================================================================
 class Message(db.Model):
     __tablename__ = 'message'
 
@@ -1241,7 +1305,6 @@ class Message(db.Model):
     receiver_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     content = db.Column(db.Text, default="")
     media_url = db.Column(db.String(300), default="")
-    media_type = db.Column(db.String(20), default="text")          # НОВОЕ: тип медиа (image, video, text)
     is_read = db.Column(db.Boolean, default=False)
     is_deleted = db.Column(db.Boolean, default=False)
     is_edited = db.Column(db.Boolean, default=False)
@@ -1253,8 +1316,8 @@ class Message(db.Model):
     # ================================================================
     # ДОБАВЛЕНО: ПОЛЯ ДЛЯ ШИФРОВАНИЯ
     # ================================================================
-    encrypted_key = db.Column(db.Text, nullable=True)    # зашифрованный RSA-ключ AES (base64)
-    iv = db.Column(db.String(44), nullable=True)         # вектор инициализации AES (base64)
+    encrypted_key = db.Column(db.Text, nullable=True)  # зашифрованный RSA-ключ AES (base64)
+    iv = db.Column(db.String(44), nullable=True)  # вектор инициализации AES (base64)
     is_encrypted = db.Column(db.Boolean, default=False)  # флаг шифрования
 
     # Relationships - исправлено
@@ -1389,6 +1452,7 @@ class IPBan(db.Model):
     expires_at = db.Column(db.DateTime, nullable=True)
     is_active = db.Column(db.Boolean, default=True)
 
+
 class SpamPattern(db.Model):
     """Спам-слова и регулярные выражения для автоматической фильтрации"""
     __tablename__ = 'spam_pattern'
@@ -1396,6 +1460,7 @@ class SpamPattern(db.Model):
     pattern = db.Column(db.String(200), nullable=False, unique=True)
     is_regex = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
 
 class PendingPost(db.Model):
     """Посты, ожидающие премодерации (для новых пользователей)"""
@@ -1413,6 +1478,7 @@ class PendingPost(db.Model):
     user = db.relationship('User', foreign_keys=[user_id])
     moderator = db.relationship('User', foreign_keys=[moderated_by])
 
+
 class PendingComment(db.Model):
     """Комментарии, ожидающие премодерации"""
     __tablename__ = 'pending_comment'
@@ -1428,6 +1494,7 @@ class PendingComment(db.Model):
     user = db.relationship('User', foreign_keys=[user_id])
     post = db.relationship('Post', foreign_keys=[post_id])
     moderator = db.relationship('User', foreign_keys=[moderated_by])
+
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_НОВЫЕ_МОДЕЛИ
@@ -1588,6 +1655,7 @@ def admin_required(f):
         if not current_user.is_authenticated or not current_user.is_admin:
             abort(403)
         return f(*args, **kwargs)
+
     return decorated_function
 
 
@@ -1603,7 +1671,9 @@ def moderator_required(f):
         if not (current_user.is_moderator or current_user.is_admin):
             abort(403)
         return f(*args, **kwargs)
+
     return decorated_function
+
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_МОДЕРАТОРСКИЙ_ДЕКОРАТОР
@@ -2705,7 +2775,8 @@ def moderator_dashboard():
     pending_comments = PendingComment.query.filter_by(status='pending').count()
     total_reports = Report.query.count()
     recent_reports = Report.query.order_by(Report.created_at.desc()).limit(20).all()
-    pending_posts_list = PendingPost.query.filter_by(status='pending').order_by(PendingPost.created_at.asc()).limit(20).all()
+    pending_posts_list = PendingPost.query.filter_by(status='pending').order_by(PendingPost.created_at.asc()).limit(
+        20).all()
     return render_template(
         "moderator/dashboard.html",
         pending_reports=pending_reports,
@@ -2715,6 +2786,7 @@ def moderator_dashboard():
         recent_reports=recent_reports,
         pending_posts_list=pending_posts_list
     )
+
 
 @app.route("/moderator/reports")
 @login_required
@@ -2726,6 +2798,7 @@ def moderator_reports():
         query = query.filter_by(status=status)
     reports = query.order_by(Report.created_at.desc()).paginate(per_page=20, error_out=False)
     return render_template("moderator/reports.html", reports=reports, current_status=status)
+
 
 @app.route("/moderator/report/<int:report_id>", methods=["GET", "POST"])
 @login_required
@@ -2742,7 +2815,8 @@ def moderator_report_detail(report_id):
                 if user:
                     user.is_banned = True
                     # Блокируем IP нарушителя
-                    ip_history = LoginHistory.query.filter_by(user_id=user.id).order_by(LoginHistory.created_at.desc()).first()
+                    ip_history = LoginHistory.query.filter_by(user_id=user.id).order_by(
+                        LoginHistory.created_at.desc()).first()
                     if ip_history:
                         block_ip(ip_history.ip_address, reason=f"Бан за жалобу #{report.id}", duration_hours=72)
             elif report.post_id:
@@ -2777,12 +2851,15 @@ def moderator_report_detail(report_id):
         return redirect(url_for("moderator_reports"))
     return render_template("moderator/report_detail.html", report=report)
 
+
 @app.route("/moderator/pending-posts")
 @login_required
 @moderator_required
 def moderator_pending_posts():
-    posts = PendingPost.query.filter_by(status='pending').order_by(PendingPost.created_at.asc()).paginate(per_page=20, error_out=False)
+    posts = PendingPost.query.filter_by(status='pending').order_by(PendingPost.created_at.asc()).paginate(per_page=20,
+                                                                                                          error_out=False)
     return render_template("moderator/pending_posts.html", posts=posts)
+
 
 @app.route("/moderator/pending-post/<int:post_id>", methods=["POST"])
 @login_required
@@ -2826,6 +2903,7 @@ def moderator_review_pending_post(post_id):
     db.session.commit()
     return redirect(url_for("moderator_pending_posts"))
 
+
 @app.route("/moderator/spam-patterns", methods=["GET", "POST"])
 @login_required
 @moderator_required
@@ -2846,6 +2924,7 @@ def moderator_spam_patterns():
     patterns = SpamPattern.query.order_by(SpamPattern.created_at.desc()).all()
     return render_template("moderator/spam_patterns.html", patterns=patterns)
 
+
 @app.route("/moderator/spam-pattern/<int:pattern_id>/delete", methods=["POST"])
 @login_required
 @moderator_required
@@ -2855,6 +2934,7 @@ def moderator_delete_spam_pattern(pattern_id):
     db.session.commit()
     flash("Паттерн удалён", "success")
     return redirect(url_for("moderator_spam_patterns"))
+
 
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_МОДЕРАТОРСКИЙ_ИНТЕРФЕЙС
@@ -2935,7 +3015,7 @@ def settings_notifications():
             data = request.get_json()
             for key in ['notify_likes', 'notify_comments', 'notify_follows', 'notify_messages',
                         'notify_voice_messages', 'notify_calls', 'notify_group_posts', 'notify_channel_posts',
-                        'sound_enabled', 'call_sound_enabled']:
+                        'notify_chat_photos', 'sound_enabled', 'call_sound_enabled']:
                 if key in data:
                     setattr(settings, key, bool(data[key]))
             if 'notification_sound' in data:
@@ -3162,7 +3242,8 @@ def update_settings():
                     value = int(value) if value else 0
                 elif key in ['notify_likes', 'notify_comments', 'notify_follows', 'notify_messages',
                              'notify_voice_messages', 'notify_calls', 'notify_group_posts', 'notify_channel_posts',
-                             'sound_enabled', 'call_sound_enabled', 'show_last_seen', 'show_online_status',
+                             'notify_chat_photos', 'sound_enabled', 'call_sound_enabled', 'show_last_seen',
+                             'show_online_status',
                              'show_profile_photo', 'show_bio', 'enter_to_send', 'show_typing', 'show_read_receipts',
                              'animations_enabled', 'save_edited_messages', 'data_saver_mode', 'auto_play_videos',
                              'auto_play_gifs', 'camera_enabled', 'mic_enabled', 'battery_saver_mode',
@@ -3413,8 +3494,104 @@ def call_history():
     return jsonify({"calls": call_list})
 
 
+# ================================================================
+# ДОБАВЛЕНЫ ЭНДПОИНТЫ ДЛЯ ОТПРАВКИ ФОТО В ЧАТЕ
+# ================================================================
+
+@app.route("/api/messages/<username>/send_photo", methods=["POST"])
+@login_required
+@limiter.limit("60 per minute")
+def api_send_photo_message(username):
+    """
+    Отправка фото в личном чате с автоматическим сжатием
+    """
+    if not safe_validate_username(username):
+        return jsonify({"error": "Invalid username"}), 400
+
+    partner = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
+
+    if current_user.is_blocked(partner):
+        return jsonify({"error": "Cannot send message to blocked user"}), 403
+
+    if 'photo' not in request.files:
+        return jsonify({"error": "No photo file provided"}), 400
+
+    photo = request.files['photo']
+    if photo.filename == '':
+        return jsonify({"error": "No file selected"}), 400
+
+    # Проверяем тип файла
+    ext = photo.filename.rsplit('.', 1)[1].lower() if '.' in photo.filename else ''
+    if ext not in ALLOWED_IMAGE:
+        return jsonify({"error": "Unsupported image format"}), 400
+
+    # Сжимаем и сохраняем фото
+    photo_url = compress_and_save_image(photo, "chat_images", max_size_mb=0.5)
+    if not photo_url:
+        return jsonify({"error": "Failed to process image"}), 500
+
+    # Получаем текст сообщения, если есть
+    content = request.form.get("content", "").strip()
+    reply_to_id = request.form.get("reply_to_id", None)
+    if reply_to_id:
+        try:
+            reply_to_id = int(reply_to_id)
+        except ValueError:
+            reply_to_id = None
+
+    # Сохраняем сообщение с фото
+    msg = Message(
+        sender_id=current_user.id,
+        receiver_id=partner.id,
+        content=content or "📷 Photo",
+        media_url=photo_url,
+        reply_to_id=reply_to_id
+    )
+    db.session.add(msg)
+    db.session.commit()
+
+    # Уведомление
+    notif = Notification(
+        user_id=partner.id,
+        from_user_id=current_user.id,
+        type="message",
+        text=f"{current_user.username} sent you a photo"
+    )
+    db.session.add(notif)
+    db.session.commit()
+
+    # Отправка через WebSocket
+    room = "_".join(sorted([str(current_user.id), str(partner.id)]))
+    socketio.emit("new_message", {
+        "id": msg.id,
+        "sender_id": current_user.id,
+        "sender_username": current_user.username,
+        "sender_avatar": current_user.avatar_url,
+        "content": msg.content,
+        "media_url": msg.media_url,
+        "reply_to_id": msg.reply_to_id,
+        "created_at": msg.created_at.isoformat(),
+        "time": msg.created_at.strftime("%H:%M")
+    }, room=room)
+
+    return jsonify({
+        "success": True,
+        "message": {
+            "id": msg.id,
+            "sender_id": msg.sender_id,
+            "sender_username": current_user.username,
+            "sender_avatar": current_user.avatar_url,
+            "content": msg.content,
+            "media_url": msg.media_url,
+            "created_at": msg.created_at.isoformat(),
+            "time": msg.created_at.strftime("%H:%M"),
+            "reply_to_id": msg.reply_to_id
+        }
+    })
+
+
 # ──────────────────────────────────────────────────────────────────────────────
-#  CHAT API ROUTES (НОВЫЕ)
+#  CHAT API ROUTES
 # ──────────────────────────────────────────────────────────────────────────────
 
 @app.route("/api/conversations")
@@ -3453,9 +3630,6 @@ def api_get_conversations():
     return jsonify({"conversations": conversations})
 
 
-# =================================================================
-# ИЗМЕНЕНО: api_get_messages — возвращаем media_type
-# =================================================================
 @app.route("/api/messages/<username>")
 @login_required
 def api_get_messages(username):
@@ -3478,9 +3652,8 @@ def api_get_messages(username):
         "messages": [{
             "id": m.id, "sender_id": m.sender_id, "sender_username": m.sender.username,
             "sender_avatar": m.sender.avatar_url,
-            "content": m.content,  # может быть зашифрован
+            "content": m.content,
             "media_url": m.media_url,
-            "media_type": m.media_type,  # НОВОЕ: тип медиа
             "is_read": m.is_read, "is_edited": m.is_edited, "edit_count": m.edit_count,
             "reply_to_id": m.reply_to_id,
             "reply_to": {
@@ -3488,7 +3661,6 @@ def api_get_messages(username):
                 "sender_username": m.reply_to.sender.username
             } if m.reply_to else None,
             "created_at": m.created_at.isoformat(), "time": m.created_at.strftime("%H:%M"),
-            # Дополнительные поля для шифрования
             "is_encrypted": m.is_encrypted,
             "encrypted_key": m.encrypted_key,
             "iv": m.iv,
@@ -3496,10 +3668,6 @@ def api_get_messages(username):
     })
 
 
-# =================================================================
-# ИЗМЕНЕНО: api_send_message — добавлена поддержка медиа-файлов (JSON)
-#             оставлен для совместимости, но рекомендуется использовать send_image
-# =================================================================
 @app.route("/api/messages/<username>/send", methods=["POST"])
 @login_required
 @limiter.limit("120 per minute")
@@ -3514,24 +3682,21 @@ def api_send_message(username):
         return jsonify({"error": "No data"}), 400
     content = escape_html(data.get("content", "").strip())
     reply_to_id = data.get("reply_to_id", None)
-    # Проверяем, пришли ли зашифрованные поля
     is_encrypted = data.get("is_encrypted", False)
     encrypted_key = data.get("encrypted_key", None)
     iv = data.get("iv", None)
 
     if is_encrypted and encrypted_key and iv:
-        # Сохраняем зашифрованное сообщение
         msg = Message(
             sender_id=current_user.id,
             receiver_id=partner.id,
-            content=content,  # зашифрованный текст
+            content=content,
             is_encrypted=True,
             encrypted_key=encrypted_key,
             iv=iv,
             reply_to_id=reply_to_id
         )
     else:
-        # Обычное сообщение (возможно, без шифрования)
         if not content:
             return jsonify({"error": "Message cannot be empty"}), 400
         msg = Message(
@@ -3543,13 +3708,11 @@ def api_send_message(username):
     db.session.add(msg)
     db.session.commit()
 
-    # Уведомление
     notif = Notification(user_id=partner.id, from_user_id=current_user.id, type="message",
                          text=f"{current_user.username} sent you a message")
     db.session.add(notif)
     db.session.commit()
 
-    # Отправка через WebSocket
     room = "_".join(sorted([str(current_user.id), str(partner.id)]))
     socketio.emit("new_message", {
         "id": msg.id,
@@ -3579,77 +3742,6 @@ def api_send_message(username):
             "is_encrypted": msg.is_encrypted,
             "encrypted_key": msg.encrypted_key,
             "iv": msg.iv,
-        }
-    })
-
-
-# =================================================================
-# НОВОЕ: отправка изображения в чат (multipart/form-data)
-# =================================================================
-@app.route("/api/messages/<username>/send_image", methods=["POST"])
-@login_required
-@limiter.limit("60 per minute")
-def api_send_image(username):
-    if not safe_validate_username(username):
-        return jsonify({"error": "Invalid username"}), 400
-    partner = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
-    if current_user.is_blocked(partner):
-        return jsonify({"error": "Cannot send message to blocked user"}), 403
-
-    if 'image' not in request.files:
-        return jsonify({"error": "No image file provided"}), 400
-    file = request.files['image']
-    if file.filename == '':
-        return jsonify({"error": "Empty filename"}), 400
-
-    # Сохраняем изображение с сжатием через save_file
-    media_url = save_file(file, "chat_images")  # используем подпапку chat_images
-    if not media_url:
-        return jsonify({"error": "Invalid image format or save error"}), 400
-
-    # Создаём сообщение с медиа
-    msg = Message(
-        sender_id=current_user.id,
-        receiver_id=partner.id,
-        content="",  # можно добавить текст, но оставим пустым
-        media_url=media_url,
-        media_type="image",
-        is_encrypted=False  # изображения пока не шифруем
-    )
-    db.session.add(msg)
-    db.session.commit()
-
-    # Уведомление
-    notif = Notification(user_id=partner.id, from_user_id=current_user.id, type="message",
-                         text=f"{current_user.username} sent you an image")
-    db.session.add(notif)
-    db.session.commit()
-
-    room = "_".join(sorted([str(current_user.id), str(partner.id)]))
-    socketio.emit("new_message", {
-        "id": msg.id,
-        "sender_id": current_user.id,
-        "sender_username": current_user.username,
-        "sender_avatar": current_user.avatar_url,
-        "content": "",
-        "media_url": msg.media_url,
-        "media_type": "image",
-        "created_at": msg.created_at.isoformat(),
-        "time": msg.created_at.strftime("%H:%M")
-    }, room=room)
-
-    return jsonify({
-        "success": True,
-        "message": {
-            "id": msg.id,
-            "sender_id": msg.sender_id,
-            "sender_username": current_user.username,
-            "sender_avatar": current_user.avatar_url,
-            "content": "",
-            "media_url": msg.media_url,
-            "media_type": "image",
-            "created_at": msg.created_at.isoformat(),
-            "time": msg.created_at.strftime("%H:%M")
         }
     })
 
@@ -3706,12 +3798,14 @@ def api_forward_message(message_id):
         return jsonify({"error": "Cannot forward to blocked user"}), 403
     forwarded_content = f"📨 Forwarded from @{original_msg.sender.username}: {original_msg.content}"
     new_msg = Message(sender_id=current_user.id, receiver_id=target.id, content=forwarded_content[:500])
+    if original_msg.media_url:
+        new_msg.media_url = original_msg.media_url
     db.session.add(new_msg)
     db.session.commit()
     room = "_".join(sorted([str(current_user.id), str(target.id)]))
     socketio.emit("new_message", {
         "id": new_msg.id, "sender_id": current_user.id, "sender_username": current_user.username,
-        "sender_avatar": current_user.avatar_url, "content": new_msg.content,
+        "sender_avatar": current_user.avatar_url, "content": new_msg.content, "media_url": new_msg.media_url,
         "created_at": new_msg.created_at.isoformat(), "time": new_msg.created_at.strftime("%H:%M")
     }, room=room)
     return jsonify({"success": True, "message_id": new_msg.id})
@@ -3776,6 +3870,137 @@ def get_public_key(username):
     if current_user.is_blocked(user):
         return jsonify({"error": "Blocked user"}), 403
     return jsonify({"public_key": user.public_key})
+
+
+# ================================================================
+# ДОБАВЛЕНЫ ЭНДПОИНТЫ ДЛЯ ОТПРАВКИ ФОТО В ГРУППАХ
+# ================================================================
+
+@app.route("/groups/<slug>/send_photo", methods=["POST"])
+@login_required
+@limiter.limit("30 per hour")
+def group_send_photo(slug):
+    """
+    Отправка фото в группе с автоматическим сжатием
+    """
+    g = Group.query.filter_by(slug=slug).first_or_404()
+    if not g.members.filter(User.id == current_user.id).count():
+        return jsonify({"error": "You are not a member of this group"}), 403
+
+    if 'photo' not in request.files:
+        return jsonify({"error": "No photo file provided"}), 400
+
+    photo = request.files['photo']
+    if photo.filename == '':
+        return jsonify({"error": "No file selected"}), 400
+
+    ext = photo.filename.rsplit('.', 1)[1].lower() if '.' in photo.filename else ''
+    if ext not in ALLOWED_IMAGE:
+        return jsonify({"error": "Unsupported image format"}), 400
+
+    # Сжимаем и сохраняем фото
+    photo_url = compress_and_save_image(photo, "group_images", max_size_mb=0.5)
+    if not photo_url:
+        return jsonify({"error": "Failed to process image"}), 500
+
+    content = request.form.get("content", "").strip()
+
+    # Сохраняем пост в группе
+    p = GroupPost(
+        group_id=g.id,
+        user_id=current_user.id,
+        content=content or "📷 Photo",
+        media_url=photo_url,
+        media_type="image"
+    )
+    db.session.add(p)
+    db.session.commit()
+
+    author_data = {"id": current_user.id, "username": current_user.username,
+                   "display_name": current_user.display_name, "avatar": current_user.avatar_url}
+    post_data = {"id": p.id, "content": p.content, "media_url": p.media_url,
+                 "media_type": p.media_type, "created_at": p.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+                 "author": author_data}
+
+    group_room = f"group_{g.id}"
+    socketio.emit("new_group_post", {"group_id": g.id, "group_slug": g.slug,
+                                     "group_name": g.name, "post": post_data}, room=group_room)
+
+    for member in g.members:
+        if member.id != current_user.id:
+            notif = Notification(user_id=member.id, from_user_id=current_user.id, type="group_post",
+                                 text=f"New photo in {g.name}")
+            db.session.add(notif)
+            send_notification(member.id, {"type": "group_post", "from_user": author_data,
+                                          "group": {"id": g.id, "name": g.name, "slug": g.slug},
+                                          "post": post_data, "text": f"New photo in {g.name}"})
+    db.session.commit()
+
+    return jsonify({"success": True, "post": post_data})
+
+
+# ================================================================
+# ДОБАВЛЕНЫ ЭНДПОИНТЫ ДЛЯ ОТПРАВКИ ФОТО В КАНАЛАХ
+# ================================================================
+
+@app.route("/channels/<slug>/send_photo", methods=["POST"])
+@login_required
+@limiter.limit("20 per hour")
+def channel_send_photo(slug):
+    """
+    Отправка фото в канале с автоматическим сжатием
+    """
+    c = Channel.query.filter_by(slug=slug).first_or_404()
+    if c.owner_id != current_user.id and not current_user.is_admin:
+        return jsonify({"error": "You are not the owner of this channel"}), 403
+
+    if 'photo' not in request.files:
+        return jsonify({"error": "No photo file provided"}), 400
+
+    photo = request.files['photo']
+    if photo.filename == '':
+        return jsonify({"error": "No file selected"}), 400
+
+    ext = photo.filename.rsplit('.', 1)[1].lower() if '.' in photo.filename else ''
+    if ext not in ALLOWED_IMAGE:
+        return jsonify({"error": "Unsupported image format"}), 400
+
+    # Сжимаем и сохраняем фото
+    photo_url = compress_and_save_image(photo, "channel_images", max_size_mb=0.5)
+    if not photo_url:
+        return jsonify({"error": "Failed to process image"}), 500
+
+    content = request.form.get("content", "").strip()
+
+    # Сохраняем пост в канале
+    p = ChannelPost(
+        channel_id=c.id,
+        content=content or "📷 Photo",
+        media_url=photo_url,
+        media_type="image"
+    )
+    db.session.add(p)
+    db.session.commit()
+
+    post_data = {"id": p.id, "content": p.content, "media_url": p.media_url,
+                 "media_type": p.media_type, "created_at": p.created_at.strftime("%Y-%m-%d %H:%M:%S")}
+
+    channel_room = f"channel_{c.id}"
+    socketio.emit("new_channel_post", {"channel_id": c.id, "channel_slug": c.slug,
+                                       "channel_name": c.name, "post": post_data}, room=channel_room)
+
+    for subscriber in c.subscribers:
+        if subscriber.id != current_user.id:
+            notif = Notification(user_id=subscriber.id, from_user_id=current_user.id, type="channel_post",
+                                 text=f"New photo in {c.name}")
+            db.session.add(notif)
+            send_notification(subscriber.id, {"type": "channel_post",
+                                              "from_user": {"id": current_user.id, "username": current_user.username},
+                                              "channel": {"id": c.id, "name": c.name, "slug": c.slug},
+                                              "post": post_data, "text": f"New photo in {c.name}"})
+    db.session.commit()
+
+    return jsonify({"success": True, "post": post_data})
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -3869,7 +4094,6 @@ def register():
             email = request.form.get("email", "").strip().lower()
             password = request.form.get("password", "")
             confirm = request.form.get("confirm", "")
-            # Дополнительные поля для ключей шифрования (передаются со скрытых полей)
             public_key = request.form.get("public_key", "").strip()
             encrypted_private_key = request.form.get("encrypted_private_key", "").strip()
 
@@ -3890,16 +4114,9 @@ def register():
                 flash("Пароли не совпадают", "error")
                 return render_template("register.html")
 
-            # ================================================================
-            # НАЧАЛО_ДОБАВЛЕНО_IP_CHECK_REGISTER
-            # ================================================================
-            # Проверка, не заблокирован ли IP
             if check_ip_block(get_client_ip()):
                 flash("Ваш IP-адрес заблокирован, регистрация невозможна.", "error")
                 return render_template("register.html")
-            # ================================================================
-            # КОНЕЦ_ДОБАВЛЕНО_IP_CHECK_REGISTER
-            # ================================================================
 
             existing_user = User.query.filter((User.username == username) | (User.email == email)).first()
             if existing_user:
@@ -3911,7 +4128,6 @@ def register():
             user = User(username=username, email=email, display_name=username, preset_avatar=1,
                         bio="", accent_color="#6c63ff", is_private=False, is_verified=False, is_banned=False)
             user.set_password(password)
-            # Сохраняем ключи шифрования, если они были переданы
             if public_key and encrypted_private_key:
                 user.public_key = public_key
                 user.encrypted_private_key = encrypted_private_key
@@ -4028,7 +4244,8 @@ def create_post():
                 media_url = save_file(media_file, "videos") or ""
                 media_type = "video"
             elif ext in ALLOWED_IMAGE:
-                media_url = save_file(media_file, "images") or ""  # save_file теперь сжимает
+                # Для постов тоже используем сжатие
+                media_url = compress_and_save_image(media_file, "images", max_size_mb=0.5) or ""
                 media_type = "image" if media_url else "text"
             else:
                 flash(f"Неподдерживаемый тип файла", "error")
@@ -4041,17 +4258,11 @@ def create_post():
         flash("Пост не может быть пустым.", "error")
         return redirect(url_for("index"))
 
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_СПАМ_ФИЛЬТР
-    # ================================================================
-    # Проверка на спам
     if content and is_spam(content):
         flash("Ваш пост содержит спам и не был опубликован.", "error")
         return redirect(url_for("index"))
 
-    # Премодерация для новых пользователей
     if is_new_user(current_user):
-        # Сохраняем в таблицу ожидания
         pending = PendingPost(
             user_id=current_user.id,
             content=content,
@@ -4062,23 +4273,13 @@ def create_post():
         db.session.commit()
         flash("Ваш пост отправлен на модерацию и будет опубликован после проверки.", "info")
         return redirect(url_for("index"))
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_СПАМ_ФИЛЬТР
-    # ================================================================
 
     post = Post(user_id=current_user.id, content=content, media_url=media_url or "", media_type=media_type)
     db.session.add(post)
     db.session.commit()
 
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_УПОМИНАНИЯ_ПОСТ
-    # ================================================================
-    # Обработка упоминаний в посте
     if content:
         notify_mentions(content, current_user, post_id=post.id, type='mention')
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_УПОМИНАНИЯ_ПОСТ
-    # ================================================================
 
     follower_count = current_user.follower_count
     hours = get_post_lifetime_hours(follower_count)
@@ -4138,14 +4339,9 @@ def add_comment(post_id):
     if not content:
         return jsonify({"error": "Comment cannot be empty."}), 400
 
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_СПАМ_ФИЛЬТР_КОММЕНТ
-    # ================================================================
-    # Проверка на спам
     if content and is_spam(content):
         return jsonify({"error": "Комментарий содержит спам"}), 400
 
-    # Премодерация комментариев для новых пользователей
     if is_new_user(current_user):
         pending = PendingComment(
             user_id=current_user.id,
@@ -4155,22 +4351,12 @@ def add_comment(post_id):
         db.session.add(pending)
         db.session.commit()
         return jsonify({"message": "Комментарий отправлен на модерацию"}), 202
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_СПАМ_ФИЛЬТР_КОММЕНТ
-    # ================================================================
 
     c = Comment(post_id=post.id, user_id=current_user.id, content=content)
     db.session.add(c)
 
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_УПОМИНАНИЯ_КОММЕНТАРИЙ
-    # ================================================================
-    # Обработка упоминаний в комментарии
     if content:
         notify_mentions(content, current_user, post_id=post.id, type='mention')
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_УПОМИНАНИЯ_КОММЕНТАРИЙ
-    # ================================================================
 
     if post.user_id != current_user.id:
         n = Notification(user_id=post.user_id, from_user_id=current_user.id, type="comment",
@@ -4527,9 +4713,6 @@ def admin_database():
     return render_template("admin/database.html", tables=tables, db_size=db_size)
 
 
-# =================================================================
-# ИЗМЕНЕНО: group_post — теперь использует save_file с сжатием
-# =================================================================
 @app.route("/groups/<slug>/post", methods=["POST"])
 @login_required
 @limiter.limit("30 per hour")
@@ -4549,7 +4732,7 @@ def group_post(slug):
                 media_url = save_file(media_file, "videos") or ""
                 media_type = "video"
             elif ext in ALLOWED_IMAGE:
-                media_url = save_file(media_file, "images") or ""   # сжатие автоматически
+                media_url = compress_and_save_image(media_file, "group_images", max_size_mb=0.5) or ""
                 media_type = "image" if media_url else "text"
     p = GroupPost(group_id=g.id, user_id=current_user.id, content=content, media_url=media_url or "",
                   media_type=media_type)
@@ -4661,9 +4844,6 @@ def subscribe_channel(slug):
     return jsonify({"subscribed": subscribed, "count": c.sub_count})
 
 
-# =================================================================
-# ИЗМЕНЕНО: channel_publish — использует save_file с сжатием
-# =================================================================
 @app.route("/channels/<slug>/publish", methods=["POST"])
 @login_required
 @limiter.limit("20 per hour")
@@ -4683,7 +4863,7 @@ def channel_publish(slug):
                 media_url = save_file(media_file, "videos") or ""
                 media_type = "video"
             elif ext in ALLOWED_IMAGE:
-                media_url = save_file(media_file, "images") or ""  # сжатие
+                media_url = compress_and_save_image(media_file, "channel_images", max_size_mb=0.5) or ""
                 media_type = "image" if media_url else "text"
     p = ChannelPost(channel_id=c.id, content=content, media_url=media_url or "", media_type=media_type)
     db.session.add(p)
@@ -4776,6 +4956,7 @@ def share_post(post_id):
     }
     return jsonify(share_links)
 
+
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_ШАРИНГ
 # ================================================================
@@ -4797,6 +4978,7 @@ def achievements():
         {"id": "group_member", "name": "Team Player", "description": "Join a group", "icon": "👥"},
         {"id": "channel_subscriber", "name": "Channel Surfer", "description": "Subscribe to a channel", "icon": "📢"},
         {"id": "message_sent", "name": "Social Butterfly", "description": "Send 50 messages", "icon": "💬"},
+        {"id": "photo_sent", "name": "Photographer", "description": "Send 10 photos", "icon": "📷"},
     ]
     user_achievements = {a.achievement_type for a in current_user.achievements}
     post_count = current_user.post_count
@@ -4805,6 +4987,8 @@ def achievements():
     channels_count = current_user.subscribed_channels.count()
     messages_sent = Message.query.filter_by(sender_id=current_user.id).count()
     max_likes = db.session.query(func.max(Post.like_count)).filter_by(user_id=current_user.id).scalar() or 0
+    # Считаем отправленные фото
+    photos_sent = Message.query.filter_by(sender_id=current_user.id).filter(Message.media_url.isnot(None)).count()
     new_achievements = []
     if post_count >= 1 and "first_post" not in user_achievements:
         new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="first_post"))
@@ -4822,6 +5006,8 @@ def achievements():
         new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="channel_subscriber"))
     if messages_sent >= 50 and "message_sent" not in user_achievements:
         new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="message_sent"))
+    if photos_sent >= 10 and "photo_sent" not in user_achievements:
+        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="photo_sent"))
     if new_achievements:
         for ach in new_achievements:
             db.session.add(ach)
@@ -5098,7 +5284,6 @@ def run_migrations():
         inspector = db.inspect(db.engine)
         tables = inspector.get_table_names()
 
-        # --- Миграция для таблицы message (было) ---
         if 'message' in tables:
             columns = [col['name'] for col in inspector.get_columns('message')]
             if 'is_edited' not in columns:
@@ -5112,14 +5297,12 @@ def run_migrations():
                     db.session.execute(text('ALTER TABLE message ADD COLUMN updated_at TIMESTAMP'))
                 logger.info("➕ Добавлены колонки is_edited, edit_count, updated_at в message")
 
-        # --- НОВАЯ МИГРАЦИЯ для таблицы ip_ban ---
         if 'ip_ban' in tables:
             columns = [col['name'] for col in inspector.get_columns('ip_ban')]
             if 'is_active' not in columns:
                 db.session.execute(text('ALTER TABLE ip_ban ADD COLUMN is_active BOOLEAN DEFAULT 1'))
                 logger.info("➕ Добавлена колонка is_active в ip_ban")
 
-        # --- МИГРАЦИЯ ДЛЯ ШИФРОВАНИЯ ---
         if 'message' in tables:
             columns = [col['name'] for col in inspector.get_columns('message')]
             if 'encrypted_key' not in columns:
@@ -5144,18 +5327,6 @@ def run_migrations():
                     db.session.execute(text('ALTER TABLE user ADD COLUMN encrypted_private_key TEXT'))
                 logger.info("➕ Добавлены колонки public_key, encrypted_private_key в user")
 
-        # =================================================================
-        # НОВАЯ МИГРАЦИЯ: добавляем media_type в message
-        # =================================================================
-        if 'message' in tables:
-            columns = [col['name'] for col in inspector.get_columns('message')]
-            if 'media_type' not in columns:
-                if is_render:
-                    db.session.execute(text("ALTER TABLE message ADD COLUMN media_type VARCHAR(20) DEFAULT 'text'"))
-                else:
-                    db.session.execute(text("ALTER TABLE message ADD COLUMN media_type VARCHAR(20) DEFAULT 'text'"))
-                logger.info("➕ Добавлена колонка media_type в message")
-
         db.session.commit()
         logger.info("🎉 Миграция базы данных завершена успешно!")
     except Exception as e:
@@ -5178,10 +5349,7 @@ def init_app():
                 logger.info("✅ Временная папка доступна для записи")
             except Exception as e:
                 logger.warning(f"⚠️ Временная папка может быть недоступна: {e}")
-            # ================================================================
-            # НАЧАЛО_ДОБАВЛЕНО_ИНИЦИАЛИЗАЦИЯ_СПАМ_ПАТТЕРНОВ
-            # ================================================================
-            # Добавляем базовые спам-паттерны, если их нет
+
             if SpamPattern.query.count() == 0:
                 default_patterns = [
                     "купить подписчиков", "накрутка", "бесплатный даром", "заработок в интернете",
@@ -5191,9 +5359,7 @@ def init_app():
                     db.session.add(SpamPattern(pattern=p, is_regex=False))
                 db.session.commit()
                 logger.info("✅ Добавлены базовые спам-паттерны")
-            # ================================================================
-            # КОНЕЦ_ДОБАВЛЕНО_ИНИЦИАЛИЗАЦИЯ_СПАМ_ПАТТЕРНОВ
-            # ================================================================
+
             create_admin_user()
             start_background_tasks()
             logger.info("🎉 Инициализация приложения завершена!")
@@ -5208,26 +5374,20 @@ def init_app():
 def unban_admin_account():
     """Эндпоинт для разбана администратора - УДАЛИТЬ ПОСЛЕ ИСПОЛЬЗОВАНИЯ!"""
 
-    # Ваши учетные данные (ЗАМЕНИТЕ НА СВОИ)
-    YOUR_USERNAME = "admin"  # <--- ВАШ USERNAME
+    YOUR_USERNAME = "admin"
 
     if request.method == "POST":
-        # Подтверждение действия
         confirm = request.form.get("confirm", "")
 
         if confirm == "YES_UNBAN_ME":
             with app.app_context():
-                # Находим пользователя
                 user = User.query.filter_by(username=YOUR_USERNAME).first()
 
                 if user:
-                    # Снимаем бан
                     user.is_banned = False
-                    # Убеждаемся что админ
                     user.is_admin = True
                     user.is_verified = True
 
-                    # Сбрасываем пароль (опционально)
                     import secrets
                     new_password = secrets.token_urlsafe(12)
                     user.set_password(new_password)
@@ -5249,7 +5409,6 @@ def unban_admin_account():
         else:
             return "<h1 style='color:red'>❌ Неправильное подтверждение. Напишите YES_UNBAN_ME</h1>"
 
-    # GET запрос - показываем форму подтверждения
     return f"""
     <!DOCTYPE html>
     <html>
@@ -5282,15 +5441,13 @@ def unban_admin_account():
 
 
 # ============================================================
-# АВТОМАТИЧЕСКИЙ РАЗБАН ПРИ ЗАПУСКЕ (ПРЯМОЕ ИСПРАВЛЕНИЕ)
+# АВТОМАТИЧЕСКИЙ РАЗБАН ПРИ ЗАПУСКЕ
 # ============================================================
 def auto_unban_admin_on_startup():
     """Автоматически разбанивает админа при запуске приложения"""
     with app.app_context():
         try:
-            # СПИСОК ИМЕН ДЛЯ РАЗБАНА (добавьте свои)
             admin_usernames_to_unban = [
-                "ваш_username",  # <--- ВСТАВЬТЕ ВАШ USERNAME
                 "admin",
                 "administrator",
                 "super_admin"
@@ -5300,11 +5457,10 @@ def auto_unban_admin_on_startup():
                 user = User.query.filter_by(username=username).first()
                 if user and user.is_banned:
                     user.is_banned = False
-                    user.is_admin = True  # Гарантируем права админа
+                    user.is_admin = True
                     print(f"✅ [AUTO-UNBAN] Пользователь {username} разбанен и повышен до админа")
                     db.session.commit()
 
-            # Дополнительно: разбан всех админов
             all_admins = User.query.filter_by(is_admin=True).all()
             for admin in all_admins:
                 if admin.is_banned:
@@ -5316,12 +5472,9 @@ def auto_unban_admin_on_startup():
             print(f"⚠️ [AUTO-UNBAN] Ошибка: {e}")
 
 
-# ============================================================
-# ПРОСТОЙ СКРИПТ ДЛЯ РАЗБАНА (ЗАПУСКАЕТСЯ ПРИ ИМПОРТЕ)
-# ============================================================
 def force_unban_my_account():
     """Принудительный разбан - запустить в консоли"""
-    YOUR_USERNAME = "admin"  # <--- ВАШ USERNAME
+    YOUR_USERNAME = "admin"
 
     with app.app_context():
         user = User.query.filter_by(username=YOUR_USERNAME).first()
@@ -5342,13 +5495,9 @@ def force_unban_my_account():
             return False
 
 
-# ВЫЗОВ АВТОМАТИЧЕСКОГО РАЗБАНА ПРИ ЗАПУСКЕ
 auto_unban_admin_on_startup()
 
 
-# ============================================================
-# ЕЩЕ ОДИН ВАРИАНТ - ЧЕРЕЗ КОНСОЛЬНУЮ КОМАНДУ
-# ============================================================
 @app.cli.command("unban")
 def unban_command():
     """Flask CLI команда: flask unban"""
@@ -5381,6 +5530,7 @@ if __name__ == "__main__":
     print("=" * 70)
     print("📝 Функционал МЕССЕНДЖЕРА:")
     print("   ✅ Отправка текстовых сообщений")
+    print("   ✅ Отправка фотографий с автоматическим сжатием")
     print("   ✅ Эмодзи (через picker)")
     print("   ✅ Ответ на сообщение (reply)")
     print("   ✅ Удаление сообщения")
@@ -5390,6 +5540,12 @@ if __name__ == "__main__":
     print("   ✅ Индикатор набора текста")
     print("   ✅ Статус прочтения")
     print("=" * 70)
+    print("📝 Функционал ГРУПП И КАНАЛОВ:")
+    print("   ✅ Создание групп и каналов")
+    print("   ✅ Отправка постов с текстом")
+    print("   ✅ Отправка фотографий с автоматическим сжатием")
+    print("   ✅ Участники и подписчики")
+    print("=" * 70)
     print("📝 ДОПОЛНИТЕЛЬНЫЙ ФУНКЦИОНАЛ:")
     print("   ✅ Система жалоб на контент")
     print("   ✅ Модераторский интерфейс")
@@ -5397,18 +5553,13 @@ if __name__ == "__main__":
     print("   ✅ Фильтр спама и премодерация для новых пользователей")
     print("   ✅ Упоминания @username с уведомлениями")
     print("   ✅ Кнопки 'Поделиться' в соцсети")
+    print("   ✅ Сжатие фотографий до 0.5-1 МБ")
     print("=" * 70)
     print("📝 СКВОЗНОЕ ШИФРОВАНИЕ СООБЩЕНИЙ (RSA+AES) ВКЛЮЧЕНО")
     print("   ✅ Генерация ключей при регистрации")
     print("   ✅ Шифрование сообщений на клиенте (с помощью forge.js)")
     print("   ✅ Расшифровка на клиенте приватным ключом")
     print("   ✅ Сервер не может прочитать содержимое переписки")
-    print("=" * 70)
-    print("📝 НОВЫЕ ФУНКЦИИ (ОТПРАВКА ФОТО С СЖАТИЕМ):")
-    print("   ✅ Отправка фотографий в личных сообщениях")
-    print("   ✅ Отправка фотографий в группах")
-    print("   ✅ Отправка фотографий в каналах")
-    print("   ✅ Автоматическое сжатие изображений (макс. 1200x1200, качество 85)")
     print("=" * 70)
     print("📝 Для остановки нажмите Ctrl+C")
     print("=" * 70 + "\n")
