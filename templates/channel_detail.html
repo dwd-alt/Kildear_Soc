@@ -1,6 +1,3 @@
-<!-- ============================================================ -->
-<!-- ФАЙЛ: templates/channel_detail.html (ПОЛНАЯ ВЕРСИЯ С ФОТО) -->
-<!-- ============================================================ -->
 {% extends "base.html" %}
 
 {% block title %}{{ channel.name }} — Kildear{% endblock %}
@@ -30,7 +27,7 @@
                 <p style="color: var(--text); line-height: 1.6;">{{ channel.description }}</p>
                 {% endif %}
 
-                <div style="display: flex; gap: 10px; margin-top: 15px; flex-wrap: wrap;">
+                <div style="display: flex; gap: 10px; margin-top: 15px;">
                     {% if is_subscribed %}
                         <button class="btn btn-outline" onclick="toggleSubscribe('{{ channel.slug }}', this)">
                             <i class="fa-regular fa-bell-slash"></i> Отписаться
@@ -55,27 +52,18 @@
     <div class="channel-posts">
         {% if is_own %}
         <div class="create-post" style="background: var(--card); border-radius: var(--radius-lg); padding: 20px; margin-bottom: 20px;">
-            <!-- Форма для текстового поста -->
-            <form action="{{ url_for('channel_publish', slug=channel.slug) }}" method="POST" enctype="multipart/form-data" id="channelPostForm">
+            <form action="{{ url_for('channel_publish', slug=channel.slug) }}" method="POST" enctype="multipart/form-data">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
                 <textarea name="content" placeholder="Поделитесь чем-то с вашими подписчиками..."
                           style="width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: rgba(255,255,255,0.04); color: var(--text); resize: vertical;"
                           rows="3"></textarea>
 
-                <div style="display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap;">
-                    <!-- Кнопка для видео -->
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('media-input').click()">
-                        <i class="fa-regular fa-film"></i> Видео
-                    </button>
+                <div style="display: flex; gap: 10px; margin-top: 10px;">
                     <input type="file" name="media" accept="image/*,video/*" style="display: none;" id="media-input">
-
-                    <!-- Кнопка для фото (ОТДЕЛЬНЫЙ ЭНДПОИНТ) -->
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('channelPhotoInput').click()" style="color: var(--primary);">
-                        <i class="fa-regular fa-image"></i> 📷 Фото
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('media-input').click()">
+                        <i class="fa-regular fa-image"></i> Добавить медиа
                     </button>
-                    <input type="file" id="channelPhotoInput" accept="image/*" style="display:none" onchange="sendChannelPhoto(this)">
-
                     <button type="submit" class="btn btn-primary btn-sm" style="margin-left: auto;">
                         <i class="fa-regular fa-paper-plane"></i> Опубликовать
                     </button>
@@ -127,52 +115,6 @@
 </div>
 
 <script>
-// Отправка фото в канал
-async function sendChannelPhoto(input) {
-    const file = input.files[0];
-    if (!file) return;
-
-    // Проверка размера
-    if (file.size > 10 * 1024 * 1024) {
-        toast('Файл слишком большой. Максимум 10MB.', 'error');
-        input.value = '';
-        return;
-    }
-
-    if (!file.type.startsWith('image/')) {
-        toast('Пожалуйста, выберите изображение.', 'error');
-        input.value = '';
-        return;
-    }
-
-    const formData = new FormData();
-    formData.append('image', file);
-
-    try {
-        const response = await fetch('/api/channels/{{ channel.slug }}/send_image', {
-            method: 'POST',
-            headers: {
-                'X-CSRFToken': '{{ csrf_token() }}'
-            },
-            body: formData
-        });
-
-        const data = await response.json();
-
-        if (data.success) {
-            toast('Фото опубликовано в канале!', 'success');
-            setTimeout(() => location.reload(), 1000);
-        } else {
-            toast(data.error || 'Ошибка публикации фото', 'error');
-        }
-    } catch (error) {
-        console.error('Error sending photo:', error);
-        toast('Ошибка отправки фото', 'error');
-    }
-
-    input.value = '';
-}
-
 async function toggleSubscribe(slug, btn) {
     try {
         const response = await fetch(`/channels/${slug}/subscribe`, {
@@ -196,44 +138,6 @@ async function toggleSubscribe(slug, btn) {
 
     } catch (error) {
         console.error('Ошибка:', error);
-    }
-}
-
-function toast(msg, type) {
-    let container = document.getElementById('toastContainer');
-    if (!container) {
-        container = document.createElement('div');
-        container.id = 'toastContainer';
-        container.style.cssText = 'position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 9999; display: flex; flex-direction: column; align-items: center; gap: 8px;';
-        document.body.appendChild(container);
-    }
-
-    const el = document.createElement('div');
-    const colors = {
-        success: '#4caf50',
-        error: 'var(--danger)',
-        warning: '#ff9800',
-        info: 'var(--primary)'
-    };
-    el.style.cssText = `
-        background: ${colors[type] || colors.info};
-        color: white;
-        padding: 12px 24px;
-        border-radius: 30px;
-        font-size: 14px;
-        animation: fadeIn 0.3s ease;
-        box-shadow: 0 4px 15px rgba(0,0,0,0.3);
-    `;
-    el.textContent = msg;
-    container.appendChild(el);
-    setTimeout(() => el.remove(), 3000);
-}
-
-function openMedia(url, type) {
-    if (typeof window.openMedia === 'function') {
-        window.openMedia(url, type);
-    } else {
-        window.open(url, '_blank');
     }
 }
 </script>

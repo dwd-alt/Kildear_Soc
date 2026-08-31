@@ -1,6 +1,3 @@
-<!-- ============================================================ -->
-<!-- ФАЙЛ: templates/group_detail.html (ПОЛНАЯ ВЕРСИЯ С ФОТО) -->
-<!-- ============================================================ -->
 {% extends "base.html" %}
 
 {% block title %}{{ group.name }} — Kildear{% endblock %}
@@ -32,7 +29,7 @@
                 <p style="color: var(--text); line-height: 1.6;">{{ group.description }}</p>
                 {% endif %}
 
-                <div style="display: flex; gap: 10px; margin-top: 15px; flex-wrap: wrap;">
+                <div style="display: flex; gap: 10px; margin-top: 15px;">
                     {% if is_member %}
                         <form action="{{ url_for('leave_group', slug=group.slug) }}" method="POST" style="display: inline;">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -63,27 +60,18 @@
     <div class="group-posts">
         {% if is_member %}
         <div class="create-post" style="background: var(--card); border-radius: var(--radius-lg); padding: 20px; margin-bottom: 20px;">
-            <!-- Форма для текстового поста -->
-            <form action="{{ url_for('group_post', slug=group.slug) }}" method="POST" enctype="multipart/form-data" id="groupPostForm">
+            <form action="{{ url_for('group_post', slug=group.slug) }}" method="POST" enctype="multipart/form-data">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
                 <textarea name="content" placeholder="Share something with {{ group.name }}..."
                           style="width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: rgba(255,255,255,0.04); color: var(--text); resize: vertical;"
                           rows="3"></textarea>
 
-                <div style="display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap;">
-                    <!-- Кнопка для видео -->
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('media-input').click()">
-                        <i class="fa-regular fa-film"></i> Video
-                    </button>
+                <div style="display: flex; gap: 10px; margin-top: 10px;">
                     <input type="file" name="media" accept="image/*,video/*" style="display: none;" id="media-input">
-
-                    <!-- Кнопка для фото (ОТДЕЛЬНЫЙ ЭНДПОИНТ) -->
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('groupPhotoInput').click()" style="color: var(--primary);">
-                        <i class="fa-regular fa-image"></i> 📷 Photo
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('media-input').click()">
+                        <i class="fa-regular fa-image"></i> Add Media
                     </button>
-                    <input type="file" id="groupPhotoInput" accept="image/*" style="display:none" onchange="sendGroupPhoto(this)">
-
                     <button type="submit" class="btn btn-primary btn-sm" style="margin-left: auto;">
                         <i class="fa-regular fa-paper-plane"></i> Post
                     </button>
@@ -125,91 +113,4 @@
         </div>
     </div>
 </div>
-
-<script>
-// Отправка фото в группу
-async function sendGroupPhoto(input) {
-    const file = input.files[0];
-    if (!file) return;
-
-    // Проверка размера
-    if (file.size > 10 * 1024 * 1024) {
-        toast('Файл слишком большой. Максимум 10MB.', 'error');
-        input.value = '';
-        return;
-    }
-
-    if (!file.type.startsWith('image/')) {
-        toast('Пожалуйста, выберите изображение.', 'error');
-        input.value = '';
-        return;
-    }
-
-    const formData = new FormData();
-    formData.append('image', file);
-
-    try {
-        const response = await fetch('/api/groups/{{ group.slug }}/send_image', {
-            method: 'POST',
-            headers: {
-                'X-CSRFToken': '{{ csrf_token() }}'
-            },
-            body: formData
-        });
-
-        const data = await response.json();
-
-        if (data.success) {
-            toast('Фото опубликовано в группе!', 'success');
-            // Перезагружаем страницу для отображения нового поста
-            setTimeout(() => location.reload(), 1000);
-        } else {
-            toast(data.error || 'Ошибка публикации фото', 'error');
-        }
-    } catch (error) {
-        console.error('Error sending photo:', error);
-        toast('Ошибка отправки фото', 'error');
-    }
-
-    input.value = '';
-}
-
-function toast(msg, type) {
-    let container = document.getElementById('toastContainer');
-    if (!container) {
-        container = document.createElement('div');
-        container.id = 'toastContainer';
-        container.style.cssText = 'position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 9999; display: flex; flex-direction: column; align-items: center; gap: 8px;';
-        document.body.appendChild(container);
-    }
-
-    const el = document.createElement('div');
-    const colors = {
-        success: '#4caf50',
-        error: 'var(--danger)',
-        warning: '#ff9800',
-        info: 'var(--primary)'
-    };
-    el.style.cssText = `
-        background: ${colors[type] || colors.info};
-        color: white;
-        padding: 12px 24px;
-        border-radius: 30px;
-        font-size: 14px;
-        animation: fadeIn 0.3s ease;
-        box-shadow: 0 4px 15px rgba(0,0,0,0.3);
-    `;
-    el.textContent = msg;
-    container.appendChild(el);
-    setTimeout(() => el.remove(), 3000);
-}
-
-function openMedia(url, type) {
-    if (typeof window.openMedia === 'function') {
-        window.openMedia(url, type);
-    } else {
-        window.open(url, '_blank');
-    }
-}
-</script>
 {% endblock %}
