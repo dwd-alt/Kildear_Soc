@@ -1,3 +1,6 @@
+<!-- ============================================================ -->
+<!-- ФАЙЛ: templates/chat_list.html (ПОЛНАЯ ВЕРСИЯ) -->
+<!-- ============================================================ -->
 {% extends "base.html" %}
 
 {% block title %}Messages — Kildear{% endblock %}
@@ -145,10 +148,17 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .conv-preview .photo-icon {
+    color: var(--primary);
   }
 
   .conv-preview i {
-    margin-right: 4px;
+    margin-right: 2px;
   }
 
   .unread-badge {
@@ -318,6 +328,11 @@
     padding: 40px;
     color: var(--text-muted);
   }
+
+  .photo-icon-small {
+    color: var(--primary);
+    font-size: 0.8rem;
+  }
 </style>
 {% endblock %}
 
@@ -401,30 +416,43 @@ async function loadConversations() {
       return;
     }
 
-    container.innerHTML = data.conversations.map(conv => `
-      <div class="conv-item" onclick="location.href='/chat/${conv.username}'" data-name="${conv.display_name.toLowerCase()} ${conv.username.toLowerCase()}">
-        <div class="conv-avatar">
-          <img src="${conv.avatar || '/static/default_avatar.png'}" alt="${conv.display_name}" onerror="this.src='/static/default_avatar.png'">
-          ${conv.is_online ? '<span class="online-dot"></span>' : ''}
-        </div>
-        <div class="conv-info">
-          <div class="conv-top">
-            <div class="conv-name">
-              ${escapeHtml(conv.display_name)}
-              ${conv.is_verified ? '<i class="fa-solid fa-circle-check" style="color: var(--primary); font-size: 0.8rem;"></i>' : ''}
+    container.innerHTML = data.conversations.map(conv => {
+      let preview = 'No messages yet';
+      let previewIcon = '<i class="fa-regular fa-circle"></i>';
+
+      if (conv.last_message) {
+        const isOwn = conv.last_message.is_own;
+        const prefix = isOwn ? '<i class="fa-regular fa-check"></i> You: ' : '';
+
+        if (conv.last_message.media_type === 'image') {
+          preview = `<span class="photo-icon-small"><i class="fa-regular fa-image"></i> Photo</span>`;
+        } else {
+          preview = prefix + escapeHtml(conv.last_message.content || '');
+        }
+      }
+
+      return `
+        <div class="conv-item" onclick="location.href='/chat/${conv.username}'" data-name="${conv.display_name.toLowerCase()} ${conv.username.toLowerCase()}">
+          <div class="conv-avatar">
+            <img src="${conv.avatar || '/static/default_avatar.png'}" alt="${conv.display_name}" onerror="this.src='/static/default_avatar.png'">
+            ${conv.is_online ? '<span class="online-dot"></span>' : ''}
+          </div>
+          <div class="conv-info">
+            <div class="conv-top">
+              <div class="conv-name">
+                ${escapeHtml(conv.display_name)}
+                ${conv.is_verified ? '<i class="fa-solid fa-circle-check" style="color: var(--primary); font-size: 0.8rem;"></i>' : ''}
+              </div>
+              ${conv.last_message ? `<div class="conv-time">${conv.last_message.time || ''}</div>` : ''}
             </div>
-            ${conv.last_message ? `<div class="conv-time">${conv.last_message.time || ''}</div>` : ''}
+            <div class="conv-preview">
+              ${preview}
+            </div>
           </div>
-          <div class="conv-preview">
-            ${conv.last_message ? `
-              ${conv.last_message.is_own ? '<i class="fa-regular fa-check"></i> You: ' : ''}
-              ${conv.last_message.content || '📷 Photo'}
-            ` : '<i class="fa-regular fa-circle"></i> No messages yet'}
-          </div>
+          ${conv.unread_count > 0 ? `<div class="unread-badge">${conv.unread_count > 9 ? '9+' : conv.unread_count}</div>` : ''}
         </div>
-        ${conv.unread_count > 0 ? `<div class="unread-badge">${conv.unread_count > 9 ? '9+' : conv.unread_count}</div>` : ''}
-      </div>
-    `).join('');
+      `;
+    }).join('');
   } catch (error) {
     console.error('Error loading conversations:', error);
     document.getElementById('conversationsList').innerHTML = `
