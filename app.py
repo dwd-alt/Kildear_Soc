@@ -1,9 +1,11 @@
+
 """
 Kildear Social Network — Полная версия с исправленным мессенджером
 Добавлены: ответ на сообщение, редактирование, удаление, пересылка, эмодзи
 А также: система жалоб, модераторский интерфейс, IP-блокировка, фильтр спама,
 премодерация для новых пользователей, упоминания, кнопки "Поделиться".
 ДОБАВЛЕНО: СКВОЗНОЕ ШИФРОВАНИЕ СООБЩЕНИЙ (RSA+AES) С ИСПОЛЬЗОВАНИЕМ FORGE.JS
+ДОБАВЛЕНО: ОТПРАВКА ФОТОГРАФИЙ В ЛИЧНЫХ СООБЩЕНИЯХ, ГРУППАХ И КАНАЛАХ
 """
 
 import os
@@ -423,8 +425,9 @@ def save_custom_file(file: FileStorage, subfolder: str) -> Optional[str]:
         return None
 
 
+# ИСПРАВЛЕННАЯ ФУНКЦИЯ save_file — теперь поддерживает и изображения, и видео
 def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
-    """Безопасное сохранение файла (медиа для постов)"""
+    """Безопасное сохранение файла (медиа для постов и сообщений)"""
     if not file or not file.filename:
         return None
     try:
@@ -432,16 +435,31 @@ def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
         if not safe_filename:
             return None
         ext = safe_filename.rsplit('.', 1)[1].lower() if '.' in safe_filename else ''
-        if not ext or ext not in ALLOWED_VIDEO:
+        # Проверяем допустимый тип в зависимости от подпапки
+        if subfolder == 'videos' and ext not in ALLOWED_VIDEO:
+            return None
+        if subfolder == 'images' and ext not in ALLOWED_IMAGE:
+            return None
+        if subfolder == 'chat_images' and ext not in ALLOWED_IMAGE:
+            return None
+        # Если подпапка неизвестна, разрешаем только видео или изображения
+        if subfolder not in ['videos', 'images', 'chat_images']:
             return None
         new_filename = f"{uuid.uuid4().hex}.{ext}"
-        try:
-            upload_path = safe_path_join(app.config['UPLOAD_FOLDER'], subfolder)
-        except ValueError:
-            return None
+
+        # Определяем базовую папку для загрузок
+        if is_render:
+            base_upload = app.config['UPLOAD_FOLDER']
+        else:
+            base_upload = os.path.join('static', 'uploads')
+
+        upload_path = os.path.join(base_upload, subfolder)
         os.makedirs(upload_path, exist_ok=True)
         file_path = os.path.join(upload_path, new_filename)
         file.save(file_path)
+
+        logger.info(f"File saved: {file_path}, exists: {os.path.exists(file_path)}")
+
         if is_render:
             return f"/uploads/{subfolder}/{new_filename}"
         else:
@@ -555,8 +573,18 @@ def block_ip(ip: str, reason: str = "", duration_hours: int = 24):
 
 def ensure_upload_folders() -> None:
     """Создание всех необходимых папок для загрузок"""
+    # Основные папки для загрузок
     for folder in UPLOAD_SUBFOLDERS:
         folder_path = os.path.join(app.config['UPLOAD_FOLDER'], folder)
+        try:
+            os.makedirs(folder_path, exist_ok=True)
+        except Exception as e:
+            logger.error(f"Failed to create folder {folder_path}: {e}")
+
+    # Также создаём папку static/uploads если она не существует
+    static_uploads = os.path.join('static', 'uploads')
+    for folder in UPLOAD_SUBFOLDERS:
+        folder_path = os.path.join(static_uploads, folder)
         try:
             os.makedirs(folder_path, exist_ok=True)
         except Exception as e:
@@ -778,12 +806,9 @@ class User(UserMixin, db.Model):
     two_factor_enabled = db.Column(db.Boolean, default=False)
     two_factor_secret = db.Column(db.String(32), nullable=True)
 
-    # ================================================================
-    # ДОБАВЛЕНО: ПОЛЯ ДЛЯ ШИФРОВАНИЯ
-    # ================================================================
-    public_key = db.Column(db.Text, nullable=True)  # публичный RSA ключ (PEM)
-    encrypted_private_key = db.Column(db.Text,
-                                      nullable=True)  # зашифрованный паролем приватный ключ (PEM, зашифрованный AES)
+    # Поля для шифрования
+    public_key = db.Column(db.Text, nullable=True)
+    encrypted_private_key = db.Column(db.Text, nullable=True)
 
     # Relationships
     following = db.relationship(
@@ -1007,7 +1032,7 @@ class PostExpiration(db.Model):
     post_id = db.Column(db.Integer, db.ForeignKey("post.id"), nullable=False)
     expires_at = db.Column(db.DateTime, nullable=False)
     is_deleted = db.Column(db.Boolean, default=False)
-    post = db.relationship("Post")
+    post = db.relationship("Post", overlaps="expiration,post_rel")
 
 
 class GroupPostExpiration(db.Model):
@@ -1016,7 +1041,7 @@ class GroupPostExpiration(db.Model):
     post_id = db.Column(db.Integer, db.ForeignKey("group_post.id"), nullable=False)
     expires_at = db.Column(db.DateTime, nullable=False)
     is_deleted = db.Column(db.Boolean, default=False)
-    post = db.relationship("GroupPost")
+    post = db.relationship("GroupPost", overlaps="expiration,post_rel")
 
 
 class ChannelPostExpiration(db.Model):
@@ -1025,7 +1050,7 @@ class ChannelPostExpiration(db.Model):
     post_id = db.Column(db.Integer, db.ForeignKey("channel_post.id"), nullable=False)
     expires_at = db.Column(db.DateTime, nullable=False)
     is_deleted = db.Column(db.Boolean, default=False)
-    post = db.relationship("ChannelPost")
+    post = db.relationship("ChannelPost", overlaps="expiration,post_rel")
 
 
 class UserSettings(db.Model):
@@ -1156,7 +1181,8 @@ class Post(db.Model):
     views = db.Column(db.Integer, default=0)
     liked_by = db.relationship("User", secondary=post_likes, backref="liked_posts", lazy="dynamic")
     comments = db.relationship("Comment", backref="post", lazy="dynamic", cascade="all,delete")
-    expiration = db.relationship("PostExpiration", backref="post_rel", uselist=False, cascade="all,delete")
+    expiration = db.relationship("PostExpiration", backref="post_rel", uselist=False, cascade="all,delete",
+                                 overlaps="post")
 
     @property
     def like_count(self) -> int:
@@ -1179,6 +1205,7 @@ class Comment(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+# ИСПРАВЛЕННАЯ МОДЕЛЬ Message — добавлено поле media_type
 class Message(db.Model):
     __tablename__ = 'message'
 
@@ -1187,6 +1214,7 @@ class Message(db.Model):
     receiver_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     content = db.Column(db.Text, default="")
     media_url = db.Column(db.String(300), default="")
+    media_type = db.Column(db.String(20), default="text")  # НОВОЕ ПОЛЕ
     is_read = db.Column(db.Boolean, default=False)
     is_deleted = db.Column(db.Boolean, default=False)
     is_edited = db.Column(db.Boolean, default=False)
@@ -1195,12 +1223,10 @@ class Message(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
-    # ================================================================
-    # ДОБАВЛЕНО: ПОЛЯ ДЛЯ ШИФРОВАНИЯ
-    # ================================================================
-    encrypted_key = db.Column(db.Text, nullable=True)  # зашифрованный RSA-ключ AES (base64)
-    iv = db.Column(db.String(44), nullable=True)  # вектор инициализации AES (base64)
-    is_encrypted = db.Column(db.Boolean, default=False)  # флаг шифрования
+    # Поля для шифрования
+    encrypted_key = db.Column(db.Text, nullable=True)
+    iv = db.Column(db.String(44), nullable=True)
+    is_encrypted = db.Column(db.Boolean, default=False)
 
     # Relationships - исправлено
     reply_to = db.relationship("Message", remote_side=[id], backref=db.backref("replies", lazy="dynamic"))
@@ -1250,7 +1276,8 @@ class GroupPost(db.Model):
     media_type = db.Column(db.String(20), default="text")
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     author = db.relationship("User")
-    expiration = db.relationship("GroupPostExpiration", backref="post_rel", uselist=False, cascade="all,delete")
+    expiration = db.relationship("GroupPostExpiration", backref="post_rel", uselist=False, cascade="all,delete",
+                                 overlaps="post")
 
 
 class Channel(db.Model):
@@ -1293,7 +1320,8 @@ class ChannelPost(db.Model):
     media_type = db.Column(db.String(20), default="text")
     views = db.Column(db.Integer, default=0)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    expiration = db.relationship("ChannelPostExpiration", backref="post_rel", uselist=False, cascade="all,delete")
+    expiration = db.relationship("ChannelPostExpiration", backref="post_rel", uselist=False, cascade="all,delete",
+                                 overlaps="post")
 
 
 class Notification(db.Model):
@@ -1325,7 +1353,6 @@ class UserAchievement(db.Model):
 # ================================================================
 
 class IPBan(db.Model):
-    """Блокировка IP-адресов для борьбы с мультиаккаунтами"""
     __tablename__ = 'ip_ban'
     id = db.Column(db.Integer, primary_key=True)
     ip_address = db.Column(db.String(45), nullable=False, unique=True)
@@ -1336,7 +1363,6 @@ class IPBan(db.Model):
 
 
 class SpamPattern(db.Model):
-    """Спам-слова и регулярные выражения для автоматической фильтрации"""
     __tablename__ = 'spam_pattern'
     id = db.Column(db.Integer, primary_key=True)
     pattern = db.Column(db.String(200), nullable=False, unique=True)
@@ -1345,7 +1371,6 @@ class SpamPattern(db.Model):
 
 
 class PendingPost(db.Model):
-    """Посты, ожидающие премодерации (для новых пользователей)"""
     __tablename__ = 'pending_post'
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
@@ -1353,7 +1378,7 @@ class PendingPost(db.Model):
     media_url = db.Column(db.String(300), default="")
     media_type = db.Column(db.String(20), default="text")
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    status = db.Column(db.String(20), default='pending')  # pending, approved, rejected
+    status = db.Column(db.String(20), default='pending')
     moderated_by = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
     moderated_at = db.Column(db.DateTime, nullable=True)
     moderation_comment = db.Column(db.String(300), default="")
@@ -1362,7 +1387,6 @@ class PendingPost(db.Model):
 
 
 class PendingComment(db.Model):
-    """Комментарии, ожидающие премодерации"""
     __tablename__ = 'pending_comment'
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
@@ -1482,15 +1506,9 @@ _fail_log: Dict[str, List[float]] = defaultdict(list)
 @app.before_request
 def ddos_shield():
     ip = get_client_ip()
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_IP_BAN_CHECK
-    # ================================================================
     # Проверка IP-бана
     if check_ip_block(ip):
         abort(403, description="Ваш IP-адрес заблокирован")
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_IP_BAN_CHECK
-    # ================================================================
     if ip in _blocked_ips:
         abort(429)
     now = time.time()
@@ -1541,10 +1559,6 @@ def admin_required(f):
     return decorated_function
 
 
-# ================================================================
-# НАЧАЛО_ДОБАВЛЕНО_МОДЕРАТОРСКИЙ_ДЕКОРАТОР
-# ================================================================
-
 def moderator_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
@@ -1555,11 +1569,6 @@ def moderator_required(f):
         return f(*args, **kwargs)
 
     return decorated_function
-
-
-# ================================================================
-# КОНЕЦ_ДОБАВЛЕНО_МОДЕРАТОРСКИЙ_ДЕКОРАТОР
-# ================================================================
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2217,10 +2226,7 @@ def remove_custom_cover():
 #  Admin Routes
 # ──────────────────────────────────────────────────────────────────────────────
 
-# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ДЛЯ УПРАВЛЕНИЯ БД ---
-
 def get_db_backup_list() -> List[Dict[str, Any]]:
-    """Получение списка доступных резервных копий с информацией о них"""
     backups = []
     backup_dir = os.path.join(basedir, 'instance')
     if not os.path.exists(backup_dir):
@@ -2242,7 +2248,6 @@ def get_db_backup_list() -> List[Dict[str, Any]]:
 
 
 def get_db_info() -> Dict[str, Any]:
-    """Получение информации о текущей БД"""
     db_path = os.path.join(basedir, 'instance', 'kildear.db')
     info = {
         'type': 'PostgreSQL' if is_render else 'SQLite',
@@ -2260,27 +2265,21 @@ def get_db_info() -> Dict[str, Any]:
 
 
 def verify_db_password(password: str) -> bool:
-    """Проверка пароля для доступа к БД"""
     db_password = os.environ.get('DB_ADMIN_PASSWORD', '')
     if not db_password:
-        # Если пароль не установлен, проверяем пароль администратора
         admin = User.query.filter_by(username='admin').first()
         if admin and admin.check_password(password):
             return True
     return password == db_password
 
 
-# --- ЭНДПОИНТЫ УПРАВЛЕНИЯ БД ---
-
 @app.route("/admin/database")
 @login_required
 @admin_required
 def admin_database():
-    """Страница управления базой данных"""
     db_info = get_db_info()
     backups = get_db_backup_list()
     has_password = bool(os.environ.get('DB_ADMIN_PASSWORD', ''))
-
     return render_template(
         "admin/database.html",
         db_info=db_info,
@@ -2294,50 +2293,38 @@ def admin_database():
 @login_required
 @admin_required
 def admin_backup_database():
-    """Создание резервной копии БД (требуется пароль)"""
     password = request.form.get("password", "").strip()
-
     if not verify_db_password(password):
         flash("Неверный пароль! Доступ к управлению БД запрещён.", "error")
         return redirect(url_for("admin_database"))
-
     try:
         if is_render:
-            # Для PostgreSQL используем pg_dump
             import subprocess
-            import tempfile
-
-            db_url = app.config['SQLALCHEMY_DATABASE_URI']
-            # Извлекаем параметры подключения
             import re
+            db_url = app.config['SQLALCHEMY_DATABASE_URI']
             match = re.search(r'postgresql://([^:]+):([^@]+)@([^:]+):(\d+)/(.+)', db_url)
             if match:
                 user, password_db, host, port, dbname = match.groups()
                 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
                 filename = f"backup_{timestamp}.sql"
                 filepath = os.path.join(basedir, 'instance', filename)
-
-                # Выполняем pg_dump
                 cmd = [
                     'pg_dump',
                     f'--dbname=postgresql://{user}:{password_db}@{host}:{port}/{dbname}',
-                    '-Fc',  # Custom format
+                    '-Fc',
                     '-f', filepath
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode != 0:
                     raise Exception(f"pg_dump failed: {result.stderr}")
-
                 flash(f"Резервная копия создана: {filename}", "success")
             else:
                 flash("Не удалось разобрать строку подключения к БД", "error")
         else:
-            # Для SQLite просто копируем файл
             db_path = os.path.join(basedir, 'instance', 'kildear.db')
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
             filename = f"backup_{timestamp}.db"
             backup_path = os.path.join(basedir, 'instance', filename)
-
             import shutil
             if os.path.exists(db_path):
                 shutil.copy2(db_path, backup_path)
@@ -2347,7 +2334,6 @@ def admin_backup_database():
     except Exception as e:
         logger.error(f"Backup error: {e}")
         flash(f"Ошибка при создании резервной копии: {str(e)}", "error")
-
     return redirect(url_for("admin_database"))
 
 
@@ -2355,74 +2341,56 @@ def admin_backup_database():
 @login_required
 @admin_required
 def admin_restore_database():
-    """Восстановление БД из резервной копии (требуется пароль)"""
     password = request.form.get("password", "").strip()
     filename = request.form.get("backup_file", "").strip()
-
     if not verify_db_password(password):
         flash("Неверный пароль! Доступ к управлению БД запрещён.", "error")
         return redirect(url_for("admin_database"))
-
     if not filename:
         flash("Не выбран файл для восстановления", "error")
         return redirect(url_for("admin_database"))
-
-    # Защита от path traversal
     safe_filename = os.path.basename(filename)
     if safe_filename != filename:
         flash("Недопустимое имя файла", "error")
         return redirect(url_for("admin_database"))
-
     backup_path = os.path.join(basedir, 'instance', safe_filename)
-
     if not os.path.exists(backup_path):
         flash("Файл резервной копии не найден", "error")
         return redirect(url_for("admin_database"))
-
     try:
-        # Создаём автоматическую копию перед восстановлением
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         auto_backup = f"pre_restore_backup_{timestamp}.db"
         auto_backup_path = os.path.join(basedir, 'instance', auto_backup)
-
         current_db = os.path.join(basedir, 'instance', 'kildear.db')
         import shutil
         if os.path.exists(current_db):
             shutil.copy2(current_db, auto_backup_path)
-
         if is_render:
-            # Для PostgreSQL используем pg_restore
             import subprocess
-
-            db_url = app.config['SQLALCHEMY_DATABASE_URI']
             import re
+            db_url = app.config['SQLALCHEMY_DATABASE_URI']
             match = re.search(r'postgresql://([^:]+):([^@]+)@([^:]+):(\d+)/(.+)', db_url)
             if match:
                 user, password_db, host, port, dbname = match.groups()
-
-                # Восстанавливаем из дампа
                 cmd = [
                     'pg_restore',
                     f'--dbname=postgresql://{user}:{password_db}@{host}:{port}/{dbname}',
-                    '--clean',  # Очищаем перед восстановлением
+                    '--clean',
                     '--if-exists',
                     backup_path
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode != 0:
                     raise Exception(f"pg_restore failed: {result.stderr}")
-
                 flash(f"База данных восстановлена из {safe_filename}!", "success")
             else:
                 flash("Не удалось разобрать строку подключения к БД", "error")
         else:
-            # Для SQLite просто копируем файл
             shutil.copy2(backup_path, current_db)
             flash(f"База данных восстановлена из {safe_filename}!", "success")
     except Exception as e:
         logger.error(f"Restore error: {e}")
         flash(f"Ошибка при восстановлении: {str(e)}", "error")
-
     return redirect(url_for("admin_database"))
 
 
@@ -2430,20 +2398,15 @@ def admin_restore_database():
 @login_required
 @admin_required
 def admin_download_backup(filename):
-    """Скачивание резервной копии (требуется пароль)"""
     password = request.args.get("password", "").strip()
-
     if not verify_db_password(password):
         flash("Неверный пароль! Доступ к скачиванию запрещён.", "error")
         return redirect(url_for("admin_database"))
-
     safe_filename = os.path.basename(filename)
     backup_path = os.path.join(basedir, 'instance', safe_filename)
-
     if not os.path.exists(backup_path):
         flash("Файл не найден", "error")
         return redirect(url_for("admin_database"))
-
     try:
         return send_file(
             backup_path,
@@ -2461,27 +2424,21 @@ def admin_download_backup(filename):
 @login_required
 @admin_required
 def admin_delete_backup(filename):
-    """Удаление резервной копии (требуется пароль)"""
     password = request.form.get("password", "").strip()
-
     if not verify_db_password(password):
         flash("Неверный пароль! Доступ к управлению БД запрещён.", "error")
         return redirect(url_for("admin_database"))
-
     safe_filename = os.path.basename(filename)
     backup_path = os.path.join(basedir, 'instance', safe_filename)
-
     if not os.path.exists(backup_path):
         flash("Файл не найден", "error")
         return redirect(url_for("admin_database"))
-
     try:
         os.remove(backup_path)
         flash(f"Файл {safe_filename} удалён", "success")
     except Exception as e:
         logger.error(f"Delete error: {e}")
         flash("Ошибка при удалении", "error")
-
     return redirect(url_for("admin_database"))
 
 
@@ -2489,13 +2446,10 @@ def admin_delete_backup(filename):
 @login_required
 @admin_required
 def admin_export_json():
-    """Экспорт данных в JSON (требуется пароль)"""
     password = request.args.get("password", "").strip()
-
     if not verify_db_password(password):
         flash("Неверный пароль! Доступ к экспорту запрещён.", "error")
         return redirect(url_for("admin_database"))
-
     try:
         users = []
         for user in User.query.all():
@@ -2514,7 +2468,6 @@ def admin_export_json():
                 "following_count": user.following_count,
                 "post_count": user.post_count
             })
-
         posts = []
         for post in Post.query.all():
             posts.append({
@@ -2528,7 +2481,6 @@ def admin_export_json():
                 "comments": post.comment_count,
                 "views": post.views
             })
-
         comments = []
         for comment in Comment.query.all():
             comments.append({
@@ -2538,7 +2490,6 @@ def admin_export_json():
                 "content": comment.content,
                 "created_at": comment.created_at.isoformat()
             })
-
         data = {
             "exported_at": datetime.utcnow().isoformat(),
             "database_type": "PostgreSQL" if is_render else "SQLite",
@@ -2551,7 +2502,6 @@ def admin_export_json():
             "posts": posts,
             "comments": comments
         }
-
         response = jsonify(data)
         response.headers[
             'Content-Disposition'] = f'attachment; filename=kildear_export_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json'
@@ -2562,15 +2512,10 @@ def admin_export_json():
         return redirect(url_for("admin_database"))
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-#  ОСТАВШИЕСЯ АДМИН-ЭНДПОИНТЫ
-# ──────────────────────────────────────────────────────────────────────────────
-
 @app.route("/admin/restore-backup", methods=["POST"])
 @login_required
 @admin_required
 def admin_restore_backup():
-    """Старый эндпоинт для обратной совместимости"""
     return admin_restore_database()
 
 
@@ -2578,10 +2523,6 @@ def admin_restore_backup():
 @login_required
 @admin_required
 def admin_restore_backup_file(filename):
-    """Старый эндпоинт для обратной совместимости"""
-    # Создаём форму с параметрами
-    form_data = {'backup_file': filename}
-    # Перенаправляем на новый эндпоинт
     return admin_restore_database()
 
 
@@ -2589,7 +2530,6 @@ def admin_restore_backup_file(filename):
 @login_required
 @admin_required
 def admin_download_backup_old(filename):
-    """Старый эндпоинт для обратной совместимости"""
     return admin_download_backup(filename)
 
 
@@ -2597,9 +2537,6 @@ def admin_download_backup_old(filename):
 @login_required
 @admin_required
 def admin_delete_backup_old(filename):
-    """Старый эндпоинт для обратной совместимости"""
-    # Создаём форму с паролем
-    password = request.form.get("password", "").strip()
     return admin_delete_backup(filename)
 
 
@@ -2607,7 +2544,6 @@ def admin_delete_backup_old(filename):
 @login_required
 @admin_required
 def admin_export_json_old():
-    """Старый эндпоинт для обратной совместимости"""
     return admin_export_json()
 
 
@@ -2923,7 +2859,6 @@ def admin_preset_avatars():
 @login_required
 @moderator_required
 def moderator_dashboard():
-    """Панель модератора: сводка по жалобам и спорным постам"""
     pending_reports = Report.query.filter_by(status='pending').count()
     pending_posts = PendingPost.query.filter_by(status='pending').count()
     pending_comments = PendingComment.query.filter_by(status='pending').count()
@@ -2968,7 +2903,6 @@ def moderator_report_detail(report_id):
                 user = User.query.get(report.reported_user_id)
                 if user:
                     user.is_banned = True
-                    # Блокируем IP нарушителя
                     ip_history = LoginHistory.query.filter_by(user_id=user.id).order_by(
                         LoginHistory.created_at.desc()).first()
                     if ip_history:
@@ -3221,7 +3155,6 @@ def settings_privacy():
 @login_required
 @admin_required
 def admin_backup_database_old():
-    """Старый эндпоинт для обратной совместимости"""
     return admin_backup_database()
 
 
@@ -3634,7 +3567,7 @@ def call_history():
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  CHAT API ROUTES (НОВЫЕ)
+#  CHAT API ROUTES
 # ──────────────────────────────────────────────────────────────────────────────
 
 @app.route("/api/conversations")
@@ -3655,7 +3588,6 @@ def api_get_conversations():
         ).order_by(Message.created_at.desc()).first()
         unread = Message.query.filter_by(sender_id=p.id, receiver_id=current_user.id, is_read=False,
                                          is_deleted=False).count()
-        # Проверяем, шифруется ли чат (есть ли у собеседника публичный ключ)
         encryption_enabled = bool(p.public_key)
         conversations.append({
             "id": p.id, "username": p.username, "display_name": p.display_name or p.username,
@@ -3695,8 +3627,9 @@ def api_get_messages(username):
         "messages": [{
             "id": m.id, "sender_id": m.sender_id, "sender_username": m.sender.username,
             "sender_avatar": m.sender.avatar_url,
-            "content": m.content,  # может быть зашифрован
+            "content": m.content,
             "media_url": m.media_url,
+            "media_type": m.media_type,
             "is_read": m.is_read, "is_edited": m.is_edited, "edit_count": m.edit_count,
             "reply_to_id": m.reply_to_id,
             "reply_to": {
@@ -3704,7 +3637,6 @@ def api_get_messages(username):
                 "sender_username": m.reply_to.sender.username
             } if m.reply_to else None,
             "created_at": m.created_at.isoformat(), "time": m.created_at.strftime("%H:%M"),
-            # Дополнительные поля для шифрования
             "is_encrypted": m.is_encrypted,
             "encrypted_key": m.encrypted_key,
             "iv": m.iv,
@@ -3726,24 +3658,21 @@ def api_send_message(username):
         return jsonify({"error": "No data"}), 400
     content = escape_html(data.get("content", "").strip())
     reply_to_id = data.get("reply_to_id", None)
-    # Проверяем, пришли ли зашифрованные поля
     is_encrypted = data.get("is_encrypted", False)
     encrypted_key = data.get("encrypted_key", None)
     iv = data.get("iv", None)
 
     if is_encrypted and encrypted_key and iv:
-        # Сохраняем зашифрованное сообщение
         msg = Message(
             sender_id=current_user.id,
             receiver_id=partner.id,
-            content=content,  # зашифрованный текст
+            content=content,
             is_encrypted=True,
             encrypted_key=encrypted_key,
             iv=iv,
             reply_to_id=reply_to_id
         )
     else:
-        # Обычное сообщение (возможно, без шифрования)
         if not content:
             return jsonify({"error": "Message cannot be empty"}), 400
         msg = Message(
@@ -3755,13 +3684,11 @@ def api_send_message(username):
     db.session.add(msg)
     db.session.commit()
 
-    # Уведомление
     notif = Notification(user_id=partner.id, from_user_id=current_user.id, type="message",
                          text=f"{current_user.username} sent you a message")
     db.session.add(notif)
     db.session.commit()
 
-    # Отправка через WebSocket
     room = "_".join(sorted([str(current_user.id), str(partner.id)]))
     socketio.emit("new_message", {
         "id": msg.id,
@@ -3769,6 +3696,8 @@ def api_send_message(username):
         "sender_username": current_user.username,
         "sender_avatar": current_user.avatar_url,
         "content": msg.content,
+        "media_url": msg.media_url,
+        "media_type": msg.media_type,
         "reply_to_id": msg.reply_to_id,
         "is_encrypted": msg.is_encrypted,
         "encrypted_key": msg.encrypted_key,
@@ -3785,6 +3714,8 @@ def api_send_message(username):
             "sender_username": current_user.username,
             "sender_avatar": current_user.avatar_url,
             "content": msg.content,
+            "media_url": msg.media_url,
+            "media_type": msg.media_type,
             "created_at": msg.created_at.isoformat(),
             "time": msg.created_at.strftime("%H:%M"),
             "reply_to_id": msg.reply_to_id,
@@ -3792,6 +3723,224 @@ def api_send_message(username):
             "encrypted_key": msg.encrypted_key,
             "iv": msg.iv,
         }
+    })
+
+
+# НОВЫЙ МАРШРУТ ДЛЯ ОТПРАВКИ ИЗОБРАЖЕНИЙ В ЛИЧНЫХ СООБЩЕНИЯХ
+@app.route("/api/messages/<username>/send_image", methods=["POST"])
+@login_required
+@limiter.limit("60 per minute")
+def api_send_image_message(username):
+    if not safe_validate_username(username):
+        return jsonify({"error": "Invalid username"}), 400
+    partner = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
+    if current_user.is_blocked(partner):
+        return jsonify({"error": "Cannot send message to blocked user"}), 403
+    if 'image' not in request.files:
+        return jsonify({"error": "No image file provided"}), 400
+    file = request.files['image']
+    if file.filename == '':
+        return jsonify({"error": "No image file selected"}), 400
+
+    # Сохраняем изображение в подпапку chat_images
+    media_url = save_file(file, "chat_images")
+    if not media_url:
+        return jsonify({"error": "Invalid image format. Allowed: PNG, JPG, JPEG, GIF, WEBP"}), 400
+
+    logger.info(f"Image saved: media_url={media_url}")
+
+    msg = Message(
+        sender_id=current_user.id,
+        receiver_id=partner.id,
+        content="",
+        media_url=media_url,
+        media_type="image"
+    )
+    db.session.add(msg)
+    db.session.commit()
+
+    # Уведомление
+    notif = Notification(user_id=partner.id, from_user_id=current_user.id, type="message",
+                         text=f"{current_user.username} sent you a photo")
+    db.session.add(notif)
+    db.session.commit()
+
+    # WebSocket
+    room = "_".join(sorted([str(current_user.id), str(partner.id)]))
+    socketio.emit("new_message", {
+        "id": msg.id,
+        "sender_id": current_user.id,
+        "sender_username": current_user.username,
+        "sender_avatar": current_user.avatar_url,
+        "content": "",
+        "media_url": msg.media_url,
+        "media_type": "image",
+        "reply_to_id": None,
+        "is_encrypted": False,
+        "encrypted_key": None,
+        "iv": None,
+        "created_at": msg.created_at.isoformat(),
+        "time": msg.created_at.strftime("%H:%M")
+    }, room=room)
+
+    return jsonify({
+        "success": True,
+        "message": {
+            "id": msg.id,
+            "sender_id": current_user.id,
+            "sender_username": current_user.username,
+            "sender_avatar": current_user.avatar_url,
+            "content": "",
+            "media_url": msg.media_url,
+            "media_type": "image",
+            "created_at": msg.created_at.isoformat(),
+            "time": msg.created_at.strftime("%H:%M"),
+            "reply_to_id": None,
+            "is_encrypted": False,
+        }
+    })
+
+
+# НОВЫЕ МАРШРУТЫ ДЛЯ ОТПРАВКИ ФОТОГРАФИЙ В ГРУППАХ И КАНАЛАХ
+@app.route("/api/groups/<slug>/send_image", methods=["POST"])
+@login_required
+@limiter.limit("30 per hour")
+def api_group_send_image(slug):
+    """Отправка фотографии в группу (создание поста с изображением)"""
+    group = Group.query.filter_by(slug=slug).first_or_404()
+    if not group.members.filter(User.id == current_user.id).count():
+        return jsonify({"error": "Вы не участник группы"}), 403
+
+    if 'image' not in request.files:
+        return jsonify({"error": "Файл изображения не предоставлен"}), 400
+    file = request.files['image']
+    if file.filename == '':
+        return jsonify({"error": "Файл не выбран"}), 400
+
+    media_url = save_file(file, "images")
+    if not media_url:
+        return jsonify({"error": "Неподдерживаемый формат изображения. Разрешены: PNG, JPG, JPEG, GIF, WEBP"}), 400
+
+    post = GroupPost(
+        group_id=group.id,
+        user_id=current_user.id,
+        content="",
+        media_url=media_url,
+        media_type="image"
+    )
+    db.session.add(post)
+    db.session.commit()
+
+    author_data = {
+        "id": current_user.id,
+        "username": current_user.username,
+        "display_name": current_user.display_name,
+        "avatar": current_user.avatar_url
+    }
+    post_data = {
+        "id": post.id,
+        "content": post.content,
+        "media_url": post.media_url,
+        "media_type": post.media_type,
+        "created_at": post.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "author": author_data
+    }
+    group_room = f"group_{group.id}"
+    socketio.emit("new_group_post", {
+        "group_id": group.id,
+        "group_slug": group.slug,
+        "group_name": group.name,
+        "post": post_data
+    }, room=group_room)
+
+    for member in group.members:
+        if member.id != current_user.id:
+            notif = Notification(
+                user_id=member.id,
+                from_user_id=current_user.id,
+                type="group_post",
+                text=f"Новое фото в {group.name}"
+            )
+            db.session.add(notif)
+            send_notification(member.id, {
+                "type": "group_post",
+                "from_user": author_data,
+                "group": {"id": group.id, "name": group.name, "slug": group.slug},
+                "post": post_data,
+                "text": f"Новое фото в {group.name}"
+            })
+    db.session.commit()
+
+    return jsonify({
+        "success": True,
+        "post": post_data
+    })
+
+
+@app.route("/api/channels/<slug>/send_image", methods=["POST"])
+@login_required
+@limiter.limit("20 per hour")
+def api_channel_send_image(slug):
+    """Отправка фотографии в канал (создание поста с изображением)"""
+    channel = Channel.query.filter_by(slug=slug).first_or_404()
+    if channel.owner_id != current_user.id and not current_user.is_admin:
+        return jsonify({"error": "Только владелец канала может публиковать"}), 403
+
+    if 'image' not in request.files:
+        return jsonify({"error": "Файл изображения не предоставлен"}), 400
+    file = request.files['image']
+    if file.filename == '':
+        return jsonify({"error": "Файл не выбран"}), 400
+
+    media_url = save_file(file, "images")
+    if not media_url:
+        return jsonify({"error": "Неподдерживаемый формат изображения"}), 400
+
+    post = ChannelPost(
+        channel_id=channel.id,
+        content="",
+        media_url=media_url,
+        media_type="image"
+    )
+    db.session.add(post)
+    db.session.commit()
+
+    post_data = {
+        "id": post.id,
+        "content": post.content,
+        "media_url": post.media_url,
+        "media_type": post.media_type,
+        "created_at": post.created_at.strftime("%Y-%m-%d %H:%M:%S")
+    }
+    channel_room = f"channel_{channel.id}"
+    socketio.emit("new_channel_post", {
+        "channel_id": channel.id,
+        "channel_slug": channel.slug,
+        "channel_name": channel.name,
+        "post": post_data
+    }, room=channel_room)
+
+    for subscriber in channel.subscribers:
+        if subscriber.id != current_user.id:
+            notif = Notification(
+                user_id=subscriber.id,
+                from_user_id=current_user.id,
+                type="channel_post",
+                text=f"Новое фото в {channel.name}"
+            )
+            db.session.add(notif)
+            send_notification(subscriber.id, {
+                "type": "channel_post",
+                "from_user": {"id": current_user.id, "username": current_user.username},
+                "channel": {"id": channel.id, "name": channel.name, "slug": channel.slug},
+                "post": post_data,
+                "text": f"Новое фото в {channel.name}"
+            })
+    db.session.commit()
+
+    return jsonify({
+        "success": True,
+        "post": post_data
     })
 
 
@@ -3891,7 +4040,6 @@ def api_typing_indicator(username):
 @app.route("/api/user/keys", methods=["GET", "POST"])
 @login_required
 def user_keys():
-    """Получение или сохранение ключей шифрования текущего пользователя."""
     if request.method == "GET":
         return jsonify({
             "public_key": current_user.public_key,
@@ -3912,7 +4060,6 @@ def user_keys():
 @app.route("/api/user/<username>/public_key")
 @login_required
 def get_public_key(username):
-    """Возвращает публичный ключ другого пользователя."""
     user = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
     if current_user.is_blocked(user):
         return jsonify({"error": "Blocked user"}), 403
@@ -4010,7 +4157,6 @@ def register():
             email = request.form.get("email", "").strip().lower()
             password = request.form.get("password", "")
             confirm = request.form.get("confirm", "")
-            # Дополнительные поля для ключей шифрования (передаются со скрытых полей)
             public_key = request.form.get("public_key", "").strip()
             encrypted_private_key = request.form.get("encrypted_private_key", "").strip()
 
@@ -4031,16 +4177,9 @@ def register():
                 flash("Пароли не совпадают", "error")
                 return render_template("register.html")
 
-            # ================================================================
-            # НАЧАЛО_ДОБАВЛЕНО_IP_CHECK_REGISTER
-            # ================================================================
-            # Проверка, не заблокирован ли IP
             if check_ip_block(get_client_ip()):
                 flash("Ваш IP-адрес заблокирован, регистрация невозможна.", "error")
                 return render_template("register.html")
-            # ================================================================
-            # КОНЕЦ_ДОБАВЛЕНО_IP_CHECK_REGISTER
-            # ================================================================
 
             existing_user = User.query.filter((User.username == username) | (User.email == email)).first()
             if existing_user:
@@ -4052,7 +4191,6 @@ def register():
             user = User(username=username, email=email, display_name=username, preset_avatar=1,
                         bio="", accent_color="#6c63ff", is_private=False, is_verified=False, is_banned=False)
             user.set_password(password)
-            # Сохраняем ключи шифрования, если они были переданы
             if public_key and encrypted_private_key:
                 user.public_key = public_key
                 user.encrypted_private_key = encrypted_private_key
@@ -4182,17 +4320,11 @@ def create_post():
         flash("Пост не может быть пустым.", "error")
         return redirect(url_for("index"))
 
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_СПАМ_ФИЛЬТР
-    # ================================================================
-    # Проверка на спам
     if content and is_spam(content):
         flash("Ваш пост содержит спам и не был опубликован.", "error")
         return redirect(url_for("index"))
 
-    # Премодерация для новых пользователей
     if is_new_user(current_user):
-        # Сохраняем в таблицу ожидания
         pending = PendingPost(
             user_id=current_user.id,
             content=content,
@@ -4203,23 +4335,13 @@ def create_post():
         db.session.commit()
         flash("Ваш пост отправлен на модерацию и будет опубликован после проверки.", "info")
         return redirect(url_for("index"))
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_СПАМ_ФИЛЬТР
-    # ================================================================
 
     post = Post(user_id=current_user.id, content=content, media_url=media_url or "", media_type=media_type)
     db.session.add(post)
     db.session.commit()
 
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_УПОМИНАНИЯ_ПОСТ
-    # ================================================================
-    # Обработка упоминаний в посте
     if content:
         notify_mentions(content, current_user, post_id=post.id, type='mention')
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_УПОМИНАНИЯ_ПОСТ
-    # ================================================================
 
     follower_count = current_user.follower_count
     hours = get_post_lifetime_hours(follower_count)
@@ -4279,14 +4401,9 @@ def add_comment(post_id):
     if not content:
         return jsonify({"error": "Comment cannot be empty."}), 400
 
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_СПАМ_ФИЛЬТР_КОММЕНТ
-    # ================================================================
-    # Проверка на спам
     if content and is_spam(content):
         return jsonify({"error": "Комментарий содержит спам"}), 400
 
-    # Премодерация комментариев для новых пользователей
     if is_new_user(current_user):
         pending = PendingComment(
             user_id=current_user.id,
@@ -4296,22 +4413,12 @@ def add_comment(post_id):
         db.session.add(pending)
         db.session.commit()
         return jsonify({"message": "Комментарий отправлен на модерацию"}), 202
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_СПАМ_ФИЛЬТР_КОММЕНТ
-    # ================================================================
 
     c = Comment(post_id=post.id, user_id=current_user.id, content=content)
     db.session.add(c)
 
-    # ================================================================
-    # НАЧАЛО_ДОБАВЛЕНО_УПОМИНАНИЯ_КОММЕНТАРИЙ
-    # ================================================================
-    # Обработка упоминаний в комментарии
     if content:
         notify_mentions(content, current_user, post_id=post.id, type='mention')
-    # ================================================================
-    # КОНЕЦ_ДОБАВЛЕНО_УПОМИНАНИЯ_КОММЕНТАРИЙ
-    # ================================================================
 
     if post.user_id != current_user.id:
         n = Notification(user_id=post.user_id, from_user_id=current_user.id, type="comment",
@@ -5147,27 +5254,43 @@ def server_error(e):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  Static / Uploads
+#  Static / Uploads — ВАЖНО: правильная раздача файлов
 # ──────────────────────────────────────────────────────────────────────────────
 
-@app.route("/static/uploads/<path:filename>")
-def uploaded_file(filename):
-    safe_filename = os.path.basename(filename)
-    return send_from_directory(app.config["UPLOAD_FOLDER"], safe_filename)
-
-
-@app.route("/uploads/<path:subfolder>/<path:filename>")
-def serve_upload(subfolder, filename):
+@app.route("/static/uploads/<path:subfolder>/<path:filename>")
+def serve_upload_static(subfolder, filename):
+    """Служит загруженные файлы из папки static/uploads"""
     if subfolder not in UPLOAD_SUBFOLDERS:
         abort(404)
     safe_filename = os.path.basename(filename)
     safe_subfolder = os.path.basename(subfolder)
     if safe_subfolder not in UPLOAD_SUBFOLDERS:
         abort(404)
-    try:
-        file_path = safe_path_join(app.config['UPLOAD_FOLDER'], safe_subfolder, safe_filename)
-    except ValueError:
+
+    # Проверяем обе возможные папки
+    static_path = os.path.join('static', 'uploads', safe_subfolder, safe_filename)
+    upload_path = os.path.join(app.config['UPLOAD_FOLDER'], safe_subfolder, safe_filename)
+
+    if os.path.exists(static_path):
+        return send_from_directory(os.path.join('static', 'uploads', safe_subfolder), safe_filename)
+    elif os.path.exists(upload_path):
+        return send_from_directory(os.path.join(app.config['UPLOAD_FOLDER'], safe_subfolder), safe_filename)
+    else:
+        logger.error(f"File not found: {static_path} or {upload_path}")
         abort(404)
+
+
+@app.route("/uploads/<path:subfolder>/<path:filename>")
+def serve_upload(subfolder, filename):
+    """Служит загруженные файлы из папки uploads (для Render)"""
+    if subfolder not in UPLOAD_SUBFOLDERS:
+        abort(404)
+    safe_filename = os.path.basename(filename)
+    safe_subfolder = os.path.basename(subfolder)
+    if safe_subfolder not in UPLOAD_SUBFOLDERS:
+        abort(404)
+
+    file_path = os.path.join(app.config['UPLOAD_FOLDER'], safe_subfolder, safe_filename)
     if not os.path.exists(file_path):
         abort(404)
     return send_from_directory(os.path.join(app.config['UPLOAD_FOLDER'], safe_subfolder), safe_filename)
@@ -5234,7 +5357,6 @@ def run_migrations():
         inspector = db.inspect(db.engine)
         tables = inspector.get_table_names()
 
-        # --- Миграция для таблицы message (было) ---
         if 'message' in tables:
             columns = [col['name'] for col in inspector.get_columns('message')]
             if 'is_edited' not in columns:
@@ -5248,14 +5370,13 @@ def run_migrations():
                     db.session.execute(text('ALTER TABLE message ADD COLUMN updated_at TIMESTAMP'))
                 logger.info("➕ Добавлены колонки is_edited, edit_count, updated_at в message")
 
-        # --- НОВАЯ МИГРАЦИЯ для таблицы ip_ban ---
         if 'ip_ban' in tables:
             columns = [col['name'] for col in inspector.get_columns('ip_ban')]
             if 'is_active' not in columns:
                 db.session.execute(text('ALTER TABLE ip_ban ADD COLUMN is_active BOOLEAN DEFAULT 1'))
                 logger.info("➕ Добавлена колонка is_active в ip_ban")
 
-        # --- МИГРАЦИЯ ДЛЯ ШИФРОВАНИЯ ---
+        # Миграция для шифрования
         if 'message' in tables:
             columns = [col['name'] for col in inspector.get_columns('message')]
             if 'encrypted_key' not in columns:
@@ -5268,6 +5389,16 @@ def run_migrations():
                     db.session.execute(text('ALTER TABLE message ADD COLUMN iv VARCHAR(44)'))
                     db.session.execute(text('ALTER TABLE message ADD COLUMN is_encrypted BOOLEAN DEFAULT 0'))
                 logger.info("➕ Добавлены колонки encrypted_key, iv, is_encrypted в message")
+
+        # НОВАЯ МИГРАЦИЯ: добавляем media_type в message
+        if 'message' in tables:
+            columns = [col['name'] for col in inspector.get_columns('message')]
+            if 'media_type' not in columns:
+                if is_render:
+                    db.session.execute(text('ALTER TABLE message ADD COLUMN media_type VARCHAR(20) DEFAULT \'text\''))
+                else:
+                    db.session.execute(text('ALTER TABLE message ADD COLUMN media_type VARCHAR(20) DEFAULT \'text\''))
+                logger.info("➕ Добавлена колонка media_type в message")
 
         if 'user' in tables:
             columns = [col['name'] for col in inspector.get_columns('user')]
@@ -5302,10 +5433,6 @@ def init_app():
                 logger.info("✅ Временная папка доступна для записи")
             except Exception as e:
                 logger.warning(f"⚠️ Временная папка может быть недоступна: {e}")
-            # ================================================================
-            # НАЧАЛО_ДОБАВЛЕНО_ИНИЦИАЛИЗАЦИЯ_СПАМ_ПАТТЕРНОВ
-            # ================================================================
-            # Добавляем базовые спам-паттерны, если их нет
             if SpamPattern.query.count() == 0:
                 default_patterns = [
                     "купить подписчиков", "накрутка", "бесплатный даром", "заработок в интернете",
@@ -5315,9 +5442,6 @@ def init_app():
                     db.session.add(SpamPattern(pattern=p, is_regex=False))
                 db.session.commit()
                 logger.info("✅ Добавлены базовые спам-паттерны")
-            # ================================================================
-            # КОНЕЦ_ДОБАВЛЕНО_ИНИЦИАЛИЗАЦИЯ_СПАМ_ПАТТЕРНОВ
-            # ================================================================
             create_admin_user()
             start_background_tasks()
             logger.info("🎉 Инициализация приложения завершена!")
@@ -5330,34 +5454,21 @@ def init_app():
 # ============================================================
 @app.route("/unban_me", methods=["GET", "POST"])
 def unban_admin_account():
-    """Эндпоинт для разбана администратора - УДАЛИТЬ ПОСЛЕ ИСПОЛЬЗОВАНИЯ!"""
-
-    # Ваши учетные данные (ЗАМЕНИТЕ НА СВОИ)
-    YOUR_USERNAME = "admin"  # <--- ВАШ USERNAME
+    YOUR_USERNAME = "admin"
 
     if request.method == "POST":
-        # Подтверждение действия
         confirm = request.form.get("confirm", "")
-
         if confirm == "YES_UNBAN_ME":
             with app.app_context():
-                # Находим пользователя
                 user = User.query.filter_by(username=YOUR_USERNAME).first()
-
                 if user:
-                    # Снимаем бан
                     user.is_banned = False
-                    # Убеждаемся что админ
                     user.is_admin = True
                     user.is_verified = True
-
-                    # Сбрасываем пароль (опционально)
                     import secrets
                     new_password = secrets.token_urlsafe(12)
                     user.set_password(new_password)
-
                     db.session.commit()
-
                     return f"""
                     <h1 style="color:green;">✅ АККАУНТ РАЗБАНЕН!</h1>
                     <p><strong>Username:</strong> {user.username}</p>
@@ -5373,7 +5484,6 @@ def unban_admin_account():
         else:
             return "<h1 style='color:red'>❌ Неправильное подтверждение. Напишите YES_UNBAN_ME</h1>"
 
-    # GET запрос - показываем форму подтверждения
     return f"""
     <!DOCTYPE html>
     <html>
@@ -5406,47 +5516,35 @@ def unban_admin_account():
 
 
 # ============================================================
-# АВТОМАТИЧЕСКИЙ РАЗБАН ПРИ ЗАПУСКЕ (ПРЯМОЕ ИСПРАВЛЕНИЕ)
+# АВТОМАТИЧЕСКИЙ РАЗБАН ПРИ ЗАПУСКЕ
 # ============================================================
 def auto_unban_admin_on_startup():
-    """Автоматически разбанивает админа при запуске приложения"""
     with app.app_context():
         try:
-            # СПИСОК ИМЕН ДЛЯ РАЗБАНА (добавьте свои)
             admin_usernames_to_unban = [
-                "ваш_username",  # <--- ВСТАВЬТЕ ВАШ USERNAME
                 "admin",
                 "administrator",
                 "super_admin"
             ]
-
             for username in admin_usernames_to_unban:
                 user = User.query.filter_by(username=username).first()
                 if user and user.is_banned:
                     user.is_banned = False
-                    user.is_admin = True  # Гарантируем права админа
+                    user.is_admin = True
                     print(f"✅ [AUTO-UNBAN] Пользователь {username} разбанен и повышен до админа")
                     db.session.commit()
-
-            # Дополнительно: разбан всех админов
             all_admins = User.query.filter_by(is_admin=True).all()
             for admin in all_admins:
                 if admin.is_banned:
                     admin.is_banned = False
                     print(f"✅ [AUTO-UNBAN] Админ {admin.username} разбанен")
                     db.session.commit()
-
         except Exception as e:
             print(f"⚠️ [AUTO-UNBAN] Ошибка: {e}")
 
 
-# ============================================================
-# ПРОСТОЙ СКРИПТ ДЛЯ РАЗБАНА (ЗАПУСКАЕТСЯ ПРИ ИМПОРТЕ)
-# ============================================================
 def force_unban_my_account():
-    """Принудительный разбан - запустить в консоли"""
-    YOUR_USERNAME = "admin"  # <--- ВАШ USERNAME
-
+    YOUR_USERNAME = "admin"
     with app.app_context():
         user = User.query.filter_by(username=YOUR_USERNAME).first()
         if user:
@@ -5466,7 +5564,6 @@ def force_unban_my_account():
             return False
 
 
-# ВЫЗОВ АВТОМАТИЧЕСКОГО РАЗБАНА ПРИ ЗАПУСКЕ
 auto_unban_admin_on_startup()
 
 
@@ -5475,10 +5572,8 @@ auto_unban_admin_on_startup()
 # ============================================================
 @app.cli.command("unban")
 def unban_command():
-    """Flask CLI команда: flask unban"""
     import click
     username = click.prompt("Введите username для разбана", type=str)
-
     with app.app_context():
         user = User.query.filter_by(username=username).first()
         if user:
@@ -5505,6 +5600,7 @@ if __name__ == "__main__":
     print("=" * 70)
     print("📝 Функционал МЕССЕНДЖЕРА:")
     print("   ✅ Отправка текстовых сообщений")
+    print("   ✅ Отправка фотографий")
     print("   ✅ Эмодзи (через picker)")
     print("   ✅ Ответ на сообщение (reply)")
     print("   ✅ Удаление сообщения")
@@ -5523,10 +5619,6 @@ if __name__ == "__main__":
     print("   ✅ Кнопки 'Поделиться' в соцсети")
     print("=" * 70)
     print("📝 СКВОЗНОЕ ШИФРОВАНИЕ СООБЩЕНИЙ (RSA+AES) ВКЛЮЧЕНО")
-    print("   ✅ Генерация ключей при регистрации")
-    print("   ✅ Шифрование сообщений на клиенте (с помощью forge.js)")
-    print("   ✅ Расшифровка на клиенте приватным ключом")
-    print("   ✅ Сервер не может прочитать содержимое переписки")
     print("=" * 70)
     print("📝 УПРАВЛЕНИЕ БАЗОЙ ДАННЫХ:")
     print("   ✅ Создание резервных копий с защитой паролем")

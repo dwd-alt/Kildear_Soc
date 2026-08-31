@@ -1,8 +1,7 @@
 /**
  * Kildear — main.js
- * Complete JavaScript with voice messages, calls, admin features, and QR code
- * Добавлены: верификация, заявки на админа, кастомные аватарки/обложки
- * файл main.js
+ * Полная версия с поддержкой отправки и отображения фото в чате
+ * Добавлены: просмотр изображений, медиа в сообщениях
  */
 
 /* ── CSRF Token ──────────────────────────────────────────────────────────── */
@@ -505,8 +504,20 @@ function initSocketIO() {
     socket.on('new_message', (data) => {
         updateMessageBadge();
         const currentChatPartner = document.getElementById('partnerUsername')?.value;
-        if (currentChatPartner !== data.sender_username) {
-            toast(`New message from ${data.sender_username}`, 'info');
+        if (currentChatPartner === data.sender_username) {
+            // Добавляем сообщение в текущий чат
+            const container = document.getElementById('chatMessages');
+            if (container) {
+                const isOwn = data.sender_id === currentUserId;
+                const msgEl = createMessageElement(data, isOwn);
+                container.appendChild(msgEl);
+                container.scrollTop = container.scrollHeight;
+                markMessagesRead(data.sender_username);
+            }
+        } else {
+            // Показываем уведомление
+            const preview = data.media_type === 'image' ? '📷 Photo' : (data.content || 'Message');
+            toast(`New message from ${data.sender_username}: ${preview}`, 'info');
         }
     });
 
@@ -544,6 +555,24 @@ function initSocketIO() {
     socket.on('call_ended', () => {
         toast('Call ended', 'info');
         callManager.endCall();
+    });
+
+    socket.on('message_edited', (data) => {
+        const msgEl = document.querySelector(`.message[data-id="${data.message_id}"] .message-text`);
+        if (msgEl) {
+            msgEl.textContent = data.new_content;
+            const editBadge = document.querySelector(`.message[data-id="${data.message_id}"] .message-edited`);
+            if (editBadge) {
+                editBadge.textContent = `(edited ${data.edit_count})`;
+            }
+        }
+    });
+
+    socket.on('message_deleted', (data) => {
+        const msgEl = document.querySelector(`.message[data-id="${data.message_id}"]`);
+        if (msgEl) {
+            msgEl.style.display = 'none';
+        }
     });
 }
 
@@ -590,7 +619,340 @@ async function updateVoiceBadge() {
     }
 }
 
-/* ── Post interactions ───────────────────────────────────────────────────── */
+/* ── СОЗДАНИЕ ЭЛЕМЕНТА СООБЩЕНИЯ С ПОДДЕРЖКОЙ ИЗОБРАЖЕНИЙ ─────────────────── */
+function createMessageElement(msg, isOwn) {
+    const div = document.createElement('div');
+    div.className = `message ${isOwn ? 'message-own' : 'message-other'}`;
+    div.dataset.id = msg.id;
+
+    // Формируем содержимое сообщения
+    let contentHtml = '';
+
+    // 1. Если это изображение
+    if (msg.media_type === 'image' && msg.media_url) {
+        contentHtml += `
+            <div class="message-image">
+                <img src="${msg.media_url}"
+                     alt="Image"
+                     loading="lazy"
+                     onclick="openImageViewer('${msg.media_url}')"
+                     onerror="this.style.display='none'">
+            </div>
+        `;
+    }
+
+    // 2. Текстовое содержимое
+    if (msg.content) {
+        contentHtml += `<div class="message-text">${escHtml(msg.content)}</div>`;
+    }
+
+    // 3. Если только текст (без медиа)
+    if (!msg.media_url && msg.content) {
+        contentHtml = `<div class="message-text">${escHtml(msg.content)}</div>`;
+    }
+
+    // 4. Если только медиа без текста - уже добавлено выше
+
+    // Строим полный HTML сообщения
+    div.innerHTML = `
+        <div class="message-avatar">
+            <img src="${msg.sender_avatar || '/static/default_avatar.png'}" alt="${escHtml(msg.sender_username)}">
+        </div>
+        <div class="message-content">
+            <div class="message-header">
+                <span class="message-username">${escHtml(msg.sender_username)}</span>
+                <span class="message-time">${msg.time || msg.created_at}</span>
+                ${msg.is_read && !isOwn ? '<span class="message-read">✓✓</span>' : ''}
+                ${msg.is_edited ? '<span class="message-edited">(edited)</span>' : ''}
+            </div>
+            ${contentHtml}
+            ${msg.reply_to ? `
+                <div class="message-reply">
+                    <span class="reply-to">↩️ ${escHtml(msg.reply_to.sender_username)}: ${escHtml(msg.reply_to.content)}</span>
+                </div>
+            ` : ''}
+            <div class="message-actions">
+                ${isOwn ? `
+                    <button onclick="editMessage(${msg.id})" class="msg-action" title="Edit">✏️</button>
+                    <button onclick="deleteMessage(${msg.id})" class="msg-action" title="Delete">🗑️</button>
+                ` : ''}
+                <button onclick="forwardMessage(${msg.id})" class="msg-action" title="Forward">↗️</button>
+                <button onclick="replyToMessage(${msg.id})" class="msg-action" title="Reply">↩️</button>
+            </div>
+        </div>
+    `;
+
+    div.style.animation = 'msgIn 0.2s ease';
+    return div;
+}
+
+/* ── ФУНКЦИЯ ДЛЯ ЗАГРУЗКИ ИСТОРИИ СООБЩЕНИЙ ────────────────────────────── */
+async function loadMessages(username) {
+    try {
+        const data = await kFetch(`/api/messages/${username}`);
+        const container = document.getElementById('chatMessages');
+        if (!container) return;
+
+        container.innerHTML = '';
+
+        if (data.messages && data.messages.length > 0) {
+            data.messages.forEach(msg => {
+                const isOwn = msg.sender_id === currentUserId;
+                const el = createMessageElement(msg, isOwn);
+                container.appendChild(el);
+            });
+        } else {
+            container.innerHTML = '<div class="chat-empty">No messages yet. Say hello! 👋</div>';
+        }
+
+        container.scrollTop = container.scrollHeight;
+    } catch (error) {
+        console.error('Error loading messages:', error);
+        const container = document.getElementById('chatMessages');
+        if (container) {
+            container.innerHTML = '<div class="chat-error">Failed to load messages. Please refresh.</div>';
+        }
+    }
+}
+
+/* ── ПРОСМОТР ИЗОБРАЖЕНИЙ В ПОЛНОЭКРАННОМ РЕЖИМЕ ────────────────────────── */
+function openImageViewer(imageUrl) {
+    // Удаляем старый просмотрщик
+    const existing = document.getElementById('imageViewer');
+    if (existing) existing.remove();
+
+    const viewer = document.createElement('div');
+    viewer.id = 'imageViewer';
+    viewer.className = 'image-viewer';
+    viewer.innerHTML = `
+        <div class="image-viewer-overlay" onclick="closeImageViewer()"></div>
+        <div class="image-viewer-content">
+            <button class="image-viewer-close" onclick="closeImageViewer()">✕</button>
+            <img src="${imageUrl}" alt="Full size image" loading="lazy">
+        </div>
+    `;
+    document.body.appendChild(viewer);
+    document.body.style.overflow = 'hidden';
+}
+
+function closeImageViewer() {
+    const viewer = document.getElementById('imageViewer');
+    if (viewer) {
+        viewer.remove();
+        document.body.style.overflow = '';
+    }
+}
+
+/* ── ОТПРАВКА ИЗОБРАЖЕНИЯ В ЧАТ ──────────────────────────────────────────── */
+async function sendImageMessage(username) {
+    const input = document.getElementById('imageInput');
+    if (!input || !input.files || input.files.length === 0) {
+        toast('Please select an image', 'warning');
+        return;
+    }
+
+    const file = input.files[0];
+
+    // Проверяем тип файла
+    if (!file.type.startsWith('image/')) {
+        toast('Please select an image file', 'error');
+        input.value = '';
+        return;
+    }
+
+    // Проверяем размер (максимум 10MB)
+    if (file.size > 10 * 1024 * 1024) {
+        toast('Image too large. Maximum 10MB.', 'error');
+        input.value = '';
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append('image', file);
+
+    try {
+        const response = await fetch(`/api/messages/${username}/send_image`, {
+            method: 'POST',
+            headers: {
+                'X-CSRFToken': getCSRF()
+            },
+            body: formData
+        });
+
+        const data = await response.json();
+
+        if (data.success) {
+            // Добавляем сообщение в чат
+            const container = document.getElementById('chatMessages');
+            if (container) {
+                const msgData = data.message;
+                const isOwn = true;
+                const el = createMessageElement(msgData, isOwn);
+                container.appendChild(el);
+                container.scrollTop = container.scrollHeight;
+            }
+            input.value = '';
+            toast('Image sent!', 'success');
+        } else {
+            toast(data.error || 'Failed to send image', 'error');
+        }
+    } catch (error) {
+        console.error('Error sending image:', error);
+        toast('Failed to send image', 'error');
+    }
+}
+
+/* ── ОТМЕТКА СООБЩЕНИЙ КАК ПРОЧИТАННЫХ ──────────────────────────────────── */
+async function markMessagesRead(username) {
+    try {
+        await kFetch(`/api/messages/${username}/read`, { method: 'POST' });
+    } catch (error) {
+        console.error('Error marking messages as read:', error);
+    }
+}
+
+/* ── ДЕЙСТВИЯ С СООБЩЕНИЯМИ ──────────────────────────────────────────────── */
+async function editMessage(messageId) {
+    const newContent = prompt('Edit message:', document.querySelector(`.message[data-id="${messageId}"] .message-text`)?.textContent || '');
+    if (newContent === null) return;
+    if (!newContent.trim()) {
+        toast('Message cannot be empty', 'error');
+        return;
+    }
+
+    try {
+        const data = await kFetch(`/api/messages/${messageId}/edit`, {
+            method: 'POST',
+            body: JSON.stringify({ content: newContent.trim() })
+        });
+
+        if (data.success) {
+            const msgEl = document.querySelector(`.message[data-id="${messageId}"] .message-text`);
+            if (msgEl) {
+                msgEl.textContent = data.content;
+            }
+            const editBadge = document.querySelector(`.message[data-id="${messageId}"] .message-edited`);
+            if (editBadge) {
+                editBadge.textContent = `(edited ${data.edit_count})`;
+            } else {
+                const header = document.querySelector(`.message[data-id="${messageId}"] .message-header`);
+                if (header) {
+                    const badge = document.createElement('span');
+                    badge.className = 'message-edited';
+                    badge.textContent = '(edited)';
+                    header.appendChild(badge);
+                }
+            }
+            toast('Message edited', 'success');
+        }
+    } catch (error) {
+        toast('Failed to edit message', 'error');
+    }
+}
+
+async function deleteMessage(messageId) {
+    if (!confirm('Delete this message?')) return;
+
+    try {
+        const data = await kFetch(`/api/messages/${messageId}/delete`, {
+            method: 'POST'
+        });
+
+        if (data.success) {
+            const msgEl = document.querySelector(`.message[data-id="${messageId}"]`);
+            if (msgEl) {
+                msgEl.style.display = 'none';
+            }
+            toast('Message deleted', 'info');
+        }
+    } catch (error) {
+        toast('Failed to delete message', 'error');
+    }
+}
+
+async function forwardMessage(messageId) {
+    const targetUsername = prompt('Enter username to forward this message to:');
+    if (!targetUsername) return;
+
+    try {
+        const data = await kFetch(`/api/messages/${messageId}/forward`, {
+            method: 'POST',
+            body: JSON.stringify({ target_username: targetUsername.trim() })
+        });
+
+        if (data.success) {
+            toast('Message forwarded!', 'success');
+        }
+    } catch (error) {
+        toast('Failed to forward message', 'error');
+    }
+}
+
+function replyToMessage(messageId) {
+    const input = document.querySelector('.chat-input-area textarea');
+    if (input) {
+        input.focus();
+        input.dataset.replyTo = messageId;
+        const replyIndicator = document.getElementById('replyIndicator');
+        if (replyIndicator) {
+            const msg = document.querySelector(`.message[data-id="${messageId}"] .message-text`);
+            replyIndicator.innerHTML = `
+                <span>Replying to: ${msg ? msg.textContent : 'Message'}</span>
+                <button onclick="cancelReply()">✕</button>
+            `;
+            replyIndicator.style.display = 'flex';
+        }
+    }
+}
+
+function cancelReply() {
+    const replyIndicator = document.getElementById('replyIndicator');
+    if (replyIndicator) {
+        replyIndicator.style.display = 'none';
+        replyIndicator.innerHTML = '';
+    }
+    const input = document.querySelector('.chat-input-area textarea');
+    if (input) {
+        delete input.dataset.replyTo;
+    }
+}
+
+/* ── ОТПРАВКА ТЕКСТОВОГО СООБЩЕНИЯ ──────────────────────────────────────── */
+async function sendMessage(username) {
+    const input = document.querySelector('.chat-input-area textarea');
+    if (!input) return;
+
+    const content = input.value.trim();
+    if (!content) return;
+
+    const replyToId = input.dataset.replyTo ? parseInt(input.dataset.replyTo) : null;
+
+    try {
+        const data = await kFetch(`/api/messages/${username}/send`, {
+            method: 'POST',
+            body: JSON.stringify({
+                content: content,
+                reply_to_id: replyToId
+            })
+        });
+
+        if (data.success) {
+            const container = document.getElementById('chatMessages');
+            if (container) {
+                const isOwn = true;
+                const el = createMessageElement(data.message, isOwn);
+                container.appendChild(el);
+                container.scrollTop = container.scrollHeight;
+            }
+            input.value = '';
+            cancelReply();
+        }
+    } catch (error) {
+        toast('Failed to send message', 'error');
+    }
+}
+
+/* ── ПОСТЫ ────────────────────────────────────────────────────────────────── */
 async function likePost(postId) {
     try {
         const data = await kFetch(`/post/${postId}/like`, { method: 'POST' });
@@ -651,7 +1013,7 @@ function confirmDeletePost(postId) {
     form.submit();
 }
 
-/* ── Comment functions ───────────────────────────────────────────────────── */
+/* ── КОММЕНТАРИИ ──────────────────────────────────────────────────────────── */
 function initCommentForm(postId) {
     const form = document.getElementById(`comment-form-${postId}`);
     if (!form) return;
@@ -700,7 +1062,7 @@ function buildCommentEl(data) {
     return el;
 }
 
-/* ── Channel subscription ────────────────────────────────────────────────── */
+/* ── КАНАЛЫ ────────────────────────────────────────────────────────────────── */
 async function toggleSubscribe(slug, btn) {
     try {
         const data = await kFetch(`/channels/${slug}/subscribe`, { method: 'POST' });
@@ -714,7 +1076,7 @@ async function toggleSubscribe(slug, btn) {
     }
 }
 
-/* ── Block / unblock user ────────────────────────────────────────────────── */
+/* ── БЛОКИРОВКА ───────────────────────────────────────────────────────────── */
 async function blockUser(userId) {
     if (!confirm('Are you sure you want to block this user?')) return;
     try {
@@ -740,7 +1102,7 @@ async function unblockUser(userId) {
     }
 }
 
-/* ── Settings functions ──────────────────────────────────────────────────── */
+/* ── НАСТРОЙКИ ────────────────────────────────────────────────────────────── */
 async function saveSettings(form) {
     const formData = new FormData(form);
     const data = {};
@@ -804,7 +1166,7 @@ function initSettingsForm() {
     }
 }
 
-/* ── Admin functions ─────────────────────────────────────────────────────── */
+/* ── АДМИНИСТРИРОВАНИЕ ────────────────────────────────────────────────────── */
 async function toggleBan(userId, username, isBanned) {
     const action = isBanned ? 'unban' : 'ban';
     if (!confirm(`Are you sure you want to ${action} ${username}?`)) return;
@@ -882,7 +1244,7 @@ async function reviewReport(reportId, action) {
     }
 }
 
-/* ── Verification and Application Functions ──────────────────────────────── */
+/* ── ВЕРИФИКАЦИЯ И ЗАЯВКИ ────────────────────────────────────────────────── */
 async function submitVerificationRequest(form) {
     const formData = new FormData(form);
     const reason = formData.get('reason');
@@ -961,7 +1323,7 @@ async function submitAdminApplication(form) {
     }
 }
 
-/* ── Custom Avatar/Cover Upload Functions ────────────────────────────────── */
+/* ── КАСТОМНЫЕ АВАТАРКИ/ОБЛОЖКИ ──────────────────────────────────────────── */
 async function uploadCustomAvatar(file) {
     if (!file) return;
 
@@ -1012,7 +1374,7 @@ async function uploadCustomCover(file) {
     }
 }
 
-/* ── Utility functions ───────────────────────────────────────────────────── */
+/* ── ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ─────────────────────────────────────────────── */
 function escHtml(s) {
     if (!s) return '';
     return String(s)
@@ -1066,7 +1428,7 @@ function closeModal(id) {
     }
 }
 
-/* ── Post form preview ───────────────────────────────────────────────────── */
+/* ── ФОРМА ПОСТА ───────────────────────────────────────────────────────────── */
 function initPostForm() {
     const preview = document.getElementById('media-preview');
     const input = document.getElementById('post-media-input');
@@ -1192,7 +1554,7 @@ function initDropZone(zoneId, inputId) {
     zone.addEventListener('click', () => input.click());
 }
 
-/* ── Keyboard shortcuts ──────────────────────────────────────────────────── */
+/* ── ГОРЯЧИЕ КЛАВИШИ ──────────────────────────────────────────────────────── */
 document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
         e.preventDefault();
@@ -1201,6 +1563,7 @@ document.addEventListener('keydown', e => {
     }
 
     if (e.key === 'Escape') {
+        closeImageViewer();
         document.querySelectorAll('.modal.open, .media-overlay.open, .call-modal.active').forEach(el => {
             el.classList.remove('open', 'active');
         });
@@ -1215,10 +1578,23 @@ document.addEventListener('keydown', e => {
         }
 
         closeQRModal();
+        cancelReply();
+    }
+
+    // Отправка по Enter (если не Shift+Enter)
+    if (e.key === 'Enter' && !e.shiftKey) {
+        const input = document.querySelector('.chat-input-area textarea');
+        if (input && document.activeElement === input) {
+            e.preventDefault();
+            const username = document.getElementById('partnerUsername')?.value;
+            if (username) {
+                sendMessage(username);
+            }
+        }
     }
 });
 
-/* ── Page transitions ────────────────────────────────────────────────────── */
+/* ── ПЕРЕХОДЫ МЕЖДУ СТРАНИЦАМИ ───────────────────────────────────────────── */
 function initPageTransitions() {
     document.querySelectorAll('a[href]').forEach(a => {
         if (a.href && a.href.startsWith(window.location.origin)
@@ -1236,7 +1612,7 @@ function initPageTransitions() {
     });
 }
 
-/* ── Notification polling ────────────────────────────────────────────────── */
+/* ── ОПРОС УВЕДОМЛЕНИЙ ────────────────────────────────────────────────────── */
 let notifTimer = null;
 
 function startNotifPolling(intervalMs = 30000) {
@@ -1254,7 +1630,7 @@ function startNotifPolling(intervalMs = 30000) {
     notifTimer = setInterval(poll, intervalMs);
 }
 
-/* ── Voice recording UI ──────────────────────────────────────────────────── */
+/* ── ЗАПИСЬ ГОЛОСОВЫХ СООБЩЕНИЙ ──────────────────────────────────────────── */
 function initVoiceRecorder(buttonId, onComplete) {
     const button = document.getElementById(buttonId);
     if (!button) return;
@@ -1295,57 +1671,152 @@ function initVoiceRecorder(buttonId, onComplete) {
     }
 }
 
-/* ── QR Modal close handler ──────────────────────────────────────────────── */
-document.addEventListener('click', function(e) {
-    const modal = document.getElementById('qrModal');
-    if (modal && e.target === modal) {
-        closeQRModal();
-    }
-});
-
-/* ── Initialize everything ───────────────────────────────────────────────── */
-document.addEventListener('DOMContentLoaded', () => {
-    initSocketIO();
-    initPostForm();
-    initLazyImages();
-    initRelativeTimes();
-    initColorPicker();
-    initPageTransitions();
-    initSettingsForm();
-
-    initCharCounter('post-content', 'post-char-count', 2000);
-
-    initDropZone('avatar-drop', 'avatar-input');
-    initDropZone('cover-drop', 'cover-input');
-
-    document.querySelectorAll('[id^="comment-form-"]').forEach(form => {
-        const id = form.id.replace('comment-form-', '');
-        initCommentForm(id);
-    });
-
-    setTimeout(() => {
-        document.querySelectorAll('.flash').forEach(f => f.remove());
-    }, 5000);
-
-    startNotifPolling();
-
-    window.showMyQRCode = showMyQRCode;
-    window.closeQRModal = closeQRModal;
-    window.downloadQRCode = downloadQRCode;
-    window.shareQRCode = shareQRCode;
-
-    // New exports
-    window.submitVerificationRequest = submitVerificationRequest;
-    window.submitAdminApplication = submitAdminApplication;
-    window.uploadCustomAvatar = uploadCustomAvatar;
-    window.uploadCustomCover = uploadCustomCover;
-    window.toggleModerator = toggleModerator;
-});
-
-/* ── Additional CSS for new features ─────────────────────────────────────── */
-const additionalStyles = `
+/* ── СТИЛИ ДЛЯ ИЗОБРАЖЕНИЙ И ПРОСМОТРЩИКА ────────────────────────────────── */
+const imageViewerStyles = `
 <style>
-/* Verification and Application badges */
+/* ── Сообщения с изображениями ───────────────────────────────────────────── */
+.message-image {
+    margin: 5px 0;
+    max-width: 300px;
+}
+
+.message-image img {
+    width: 100%;
+    height: auto;
+    max-height: 400px;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: opacity 0.2s, transform 0.2s;
+    object-fit: contain;
+    background: rgba(0,0,0,0.05);
+}
+
+.message-image img:hover {
+    opacity: 0.9;
+    transform: scale(1.01);
+}
+
+/* ── Полноэкранный просмотрщик ────────────────────────────────────────────── */
+.image-viewer {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: fadeIn 0.2s ease;
+}
+
+.image-viewer-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.9);
+}
+
+.image-viewer-content {
+    position: relative;
+    z-index: 1;
+    max-width: 92%;
+    max-height: 92%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.image-viewer-content img {
+    max-width: 100%;
+    max-height: 88vh;
+    object-fit: contain;
+    border-radius: 8px;
+    box-shadow: 0 10px 50px rgba(0, 0, 0, 0.7);
+    background: rgba(0,0,0,0.3);
+}
+
+.image-viewer-close {
+    position: absolute;
+    top: -50px;
+    right: 0;
+    background: rgba(255,255,255,0.15);
+    border: none;
+    color: white;
+    font-size: 30px;
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: opacity 0.2s, background 0.2s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.image-viewer-close:hover {
+    opacity: 1;
+    background: rgba(255,255,255,0.25);
+}
+
+/* ── Кнопка загрузки изображения в чате ──────────────────────────────────── */
+.chat-image-upload {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--bg-card);
+    border: 2px dashed var(--border);
+    border-radius: 10px;
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.chat-image-upload:hover {
+    border-color: var(--primary);
+    background: rgba(124,111,255,0.05);
+}
+
+.chat-image-upload i {
+    font-size: 18px;
+    color: var(--primary);
+}
+
+/* ── Анимации ──────────────────────────────────────────────────────────────── */
+@keyframes fadeIn {
+    from { opacity: 0; transform: scale(0.95); }
+    to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes msgIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Адаптивность ──────────────────────────────────────────────────────────── */
+@media (max-width: 600px) {
+    .message-image {
+        max-width: 200px;
+    }
+
+    .image-viewer-content img {
+        max-height: 70vh;
+    }
+
+    .image-viewer-close {
+        top: 10px;
+        right: 10px;
+        width: 40px;
+        height: 40px;
+        font-size: 22px;
+        background: rgba(0,0,0,0.5);
+    }
+}
+
+/* ── Остальные стили ──────────────────────────────────────────────────────── */
 .verification-badge {
     display: inline-flex;
     align-items: center;
@@ -1363,7 +1834,6 @@ const additionalStyles = `
     margin-left: 4px;
 }
 
-/* Admin application banner */
 .admin-banner, .verification-banner {
     background: linear-gradient(135deg, rgba(124,111,255,0.1), rgba(124,111,255,0.05));
     border: 1px solid rgba(124,111,255,0.2);
@@ -1396,7 +1866,6 @@ const additionalStyles = `
     color: var(--text-dim);
 }
 
-/* Custom upload sections */
 .custom-upload-section {
     margin-bottom: 20px;
     padding-bottom: 20px;
@@ -1421,7 +1890,6 @@ const additionalStyles = `
     border-radius: 10px;
 }
 
-/* Post expiration info */
 .expiration-badge {
     font-size: 11px;
     color: var(--warning);
@@ -1433,7 +1901,6 @@ const additionalStyles = `
     gap: 4px;
 }
 
-/* Permission indicators */
 .permission-indicator {
     display: inline-flex;
     align-items: center;
@@ -1450,7 +1917,6 @@ const additionalStyles = `
     color: #f44336;
 }
 
-/* Loading spinner */
 .loader {
     width: 40px;
     height: 40px;
@@ -1467,10 +1933,102 @@ const additionalStyles = `
 </style>
 `;
 
-// Inject additional styles
-if (!document.querySelector('#kildear-extras')) {
-    const styleTag = document.createElement('style');
-    styleTag.id = 'kildear-extras';
-    styleTag.textContent = additionalStyles;
-    document.head.appendChild(styleTag);
-}
+/* ── ИНИЦИАЛИЗАЦИЯ ────────────────────────────────────────────────────────── */
+document.addEventListener('DOMContentLoaded', () => {
+    initSocketIO();
+    initPostForm();
+    initLazyImages();
+    initRelativeTimes();
+    initColorPicker();
+    initPageTransitions();
+    initSettingsForm();
+
+    initCharCounter('post-content', 'post-char-count', 2000);
+
+    initDropZone('avatar-drop', 'avatar-input');
+    initDropZone('cover-drop', 'cover-input');
+
+    document.querySelectorAll('[id^="comment-form-"]').forEach(form => {
+        const id = form.id.replace('comment-form-', '');
+        initCommentForm(id);
+    });
+
+    // Инициализация кнопки отправки изображения
+    const imageBtn = document.getElementById('imageUploadBtn');
+    if (imageBtn) {
+        imageBtn.addEventListener('click', () => {
+            const input = document.getElementById('imageInput');
+            if (input) input.click();
+        });
+    }
+
+    const imageInput = document.getElementById('imageInput');
+    if (imageInput) {
+        imageInput.addEventListener('change', () => {
+            const username = document.getElementById('partnerUsername')?.value;
+            if (username) {
+                sendImageMessage(username);
+            }
+        });
+    }
+
+    // Инициализация кнопки отправки текстового сообщения
+    const sendBtn = document.getElementById('sendMessageBtn');
+    if (sendBtn) {
+        sendBtn.addEventListener('click', () => {
+            const username = document.getElementById('partnerUsername')?.value;
+            if (username) {
+                sendMessage(username);
+            }
+        });
+    }
+
+    // Enter для отправки сообщения в чате
+    const chatInput = document.querySelector('.chat-input-area textarea');
+    if (chatInput) {
+        chatInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                const username = document.getElementById('partnerUsername')?.value;
+                if (username) {
+                    sendMessage(username);
+                }
+            }
+        });
+    }
+
+    setTimeout(() => {
+        document.querySelectorAll('.flash').forEach(f => f.remove());
+    }, 5000);
+
+    startNotifPolling();
+
+    // Добавляем стили для просмотра изображений
+    if (!document.querySelector('#kildear-image-styles')) {
+        const styleTag = document.createElement('style');
+        styleTag.id = 'kildear-image-styles';
+        styleTag.textContent = imageViewerStyles;
+        document.head.appendChild(styleTag);
+    }
+
+    // Глобальные функции для использования в HTML
+    window.showMyQRCode = showMyQRCode;
+    window.closeQRModal = closeQRModal;
+    window.downloadQRCode = downloadQRCode;
+    window.shareQRCode = shareQRCode;
+    window.submitVerificationRequest = submitVerificationRequest;
+    window.submitAdminApplication = submitAdminApplication;
+    window.uploadCustomAvatar = uploadCustomAvatar;
+    window.uploadCustomCover = uploadCustomCover;
+    window.toggleModerator = toggleModerator;
+    window.openImageViewer = openImageViewer;
+    window.closeImageViewer = closeImageViewer;
+    window.sendImageMessage = sendImageMessage;
+    window.sendMessage = sendMessage;
+    window.editMessage = editMessage;
+    window.deleteMessage = deleteMessage;
+    window.forwardMessage = forwardMessage;
+    window.replyToMessage = replyToMessage;
+    window.cancelReply = cancelReply;
+    window.loadMessages = loadMessages;
+});
