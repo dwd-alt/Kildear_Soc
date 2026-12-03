@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru" data-theme="dark">
+<html lang="{{ lang|default('ru') }}" dir="{{ lang_dir|default('ltr') }}" data-theme="dark">
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
@@ -18,6 +18,16 @@
   <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet"/>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='pro.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='quick.css') }}">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#07070f">
+  <meta name="application-name" content="Kildear">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Kildear">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='pwa/apple-touch-icon.png') }}">
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
   <!-- VK ID SDK -->
@@ -112,6 +122,8 @@
       width: var(--nav-w);
       position: fixed;
       top: 0; left: 0; bottom: 0;
+      height: 100vh;
+      height: 100dvh;
       background: rgba(15,15,26,0.85);
       backdrop-filter: blur(20px);
       border-right: 1px solid var(--border);
@@ -119,7 +131,31 @@
       flex-direction: column;
       padding: 0 0 16px;
       z-index: 100;
+      overflow: hidden;
       transition: transform var(--transition);
+    }
+
+    .sidebar-scroll {
+      flex: 1 1 0;
+      min-height: 0;
+      max-height: calc(100vh - 84px);
+      max-height: calc(100dvh - 84px);
+      overflow-y: auto;
+      overflow-x: hidden;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(124, 111, 255, .45) transparent;
+      padding-bottom: 4px;
+    }
+    .sidebar-scroll::-webkit-scrollbar { width: 6px; }
+    .sidebar-scroll::-webkit-scrollbar-track { background: transparent; }
+    .sidebar-scroll::-webkit-scrollbar-thumb {
+      background: rgba(124, 111, 255, .35);
+      border-radius: 99px;
+    }
+    .sidebar-scroll::-webkit-scrollbar-thumb:hover {
+      background: rgba(124, 111, 255, .55);
     }
 
     .sidebar-logo {
@@ -535,6 +571,13 @@
     <span class="logo-text">Kildear</span>
   </a>
 
+  <button type="button" class="qp-trigger" data-qp-open aria-label="Быстрый переход по сайту">
+    <i class="fa-solid fa-magnifying-glass"></i>
+    <span>Быстрый переход</span>
+    <kbd>Ctrl K</kbd>
+  </button>
+
+  <div class="sidebar-scroll" id="sidebarScroll">
   <span class="nav-section">Основное</span>
   <a href="{{ url_for('index') }}" class="nav-item {% if request.endpoint == 'index' %}active{% endif %}">
     <i class="fa-solid fa-house"></i> Главная
@@ -545,24 +588,47 @@
   <a href="{{ url_for('search') }}" class="nav-item {% if request.endpoint == 'search' %}active{% endif %}">
     <i class="fa-solid fa-magnifying-glass"></i> Поиск
   </a>
+  <a href="{{ url_for('people_page') }}" class="nav-item {% if request.endpoint == 'people_page' %}active{% endif %}">
+    <i class="fa-solid fa-user-group"></i> Люди
+  </a>
+  <a href="{{ url_for('trending_page') }}" class="nav-item {% if request.endpoint in ['trending_page', 'hashtag_page'] %}active{% endif %}">
+    <i class="fa-solid fa-arrow-trend-up"></i> Тренды
+  </a>
+  <a href="{{ url_for('bookmarks_page') }}" class="nav-item {% if request.endpoint == 'bookmarks_page' %}active{% endif %}">
+    <i class="fa-solid fa-bookmark"></i> Закладки
+  </a>
   <a href="{{ url_for('scan_qr_page') }}" class="nav-item {% if request.endpoint == 'scan_qr_page' %}active{% endif %}">
     <i class="fa-solid fa-qrcode"></i> Сканировать QR
   </a>
 
   <span class="nav-section">Социальное</span>
-  <a href="{{ url_for('chat_list') }}" class="nav-item {% if 'chat' in request.endpoint %}active{% endif %}">
+  <a href="{{ url_for('chat_list') }}" class="nav-item {% if request.endpoint == 'chat_list' or request.endpoint == 'chat' %}active{% endif %}">
     <i class="fa-solid fa-message"></i> Сообщения
     {% if unread_messages > 0 %}
       <span class="nav-badge">{{ unread_messages }}</span>
     {% endif %}
   </a>
+  <a href="{{ url_for('saved_messages_page') }}" class="nav-item {% if request.endpoint == 'saved_messages_page' %}active{% endif %}">
+    <i class="fa-solid fa-star"></i> Избранное
+  </a>
+  <a href="{{ url_for('calls_page') }}" class="nav-item {% if request.endpoint == 'calls_page' %}active{% endif %}">
+    <i class="fa-solid fa-phone"></i> Звонки
+  </a>
+  {% if not current_user.is_bot %}
+  <a href="{{ url_for('bots_page') }}" class="nav-item {% if request.endpoint and 'bot' in request.endpoint %}active{% endif %}">
+    <i class="fa-solid fa-robot"></i> Боты
+  </a>
+  <a href="{{ url_for('pro_bots_explore') }}" class="nav-item {% if request.endpoint == 'pro_bots_explore' %}active{% endif %}">
+    <i class="fa-solid fa-store"></i> Каталог ботов
+  </a>
+  {% endif %}
   <a href="{{ url_for('notifications') }}" class="nav-item {% if request.endpoint == 'notifications' %}active{% endif %}">
     <i class="fa-solid fa-bell"></i> Уведомления
     {% if notif_count > 0 %}
       <span class="nav-badge">{{ notif_count }}</span>
     {% endif %}
   </a>
-  <a href="{{ url_for('groups') }}" class="nav-item {% if 'group' in request.endpoint %}active{% endif %}">
+  <a href="{{ url_for('groups') }}" class="nav-item {% if request.endpoint and 'group' in request.endpoint %}active{% endif %}">
     <i class="fa-solid fa-users"></i> Группы
   </a>
   <a href="{{ url_for('channels') }}" class="nav-item {% if 'channel' in request.endpoint %}active{% endif %}">
@@ -576,7 +642,7 @@
   <span class="nav-section">Модерация</span>
   <a href="{{ url_for('moderator_dashboard') }}" class="nav-item {% if 'moderator' in request.endpoint %}active{% endif %}" style="color: var(--warning);">
     <i class="fa-solid fa-shield-alt"></i> Панель модератора
-    {% set pending_reports = stats.total_reports if stats and stats.total_reports else 0 %}
+    {% set pending_reports = stats.get('total_reports', 0) if stats else 0 %}
     {% if pending_reports > 0 %}
       <span class="nav-badge" style="background: var(--danger);">{{ pending_reports }}</span>
     {% endif %}
@@ -595,11 +661,41 @@
   <!-- КОНЕЦ_ДОБАВЛЕНО_ССЫЛКА_МОДЕРАТОР -->
   <!-- ================================================================ -->
 
-  {% if current_user.is_authenticated and current_user.is_admin %}
+  {% if current_user.is_authenticated and (current_user.is_curator and not current_user.is_admin and not current_user.is_developer) %}
+  <span class="nav-section">Куратор</span>
+  <a href="{{ url_for('curator_dashboard') }}" class="nav-item {% if request.endpoint == 'curator_dashboard' %}active{% endif %}">
+    <i class="fa-solid fa-clipboard-check"></i> Панель куратора
+  </a>
+  {% endif %}
+
+  {% if current_user.is_authenticated and current_user.is_developer %}
+  <span class="nav-section">Разработка</span>
+  <a href="{{ url_for('developer_dashboard') }}" class="nav-item {% if request.endpoint == 'developer_dashboard' %}active{% endif %}">
+    <i class="fa-solid fa-code"></i> Панель разработчика
+  </a>
+  <a href="{{ url_for('admin_audit') }}" class="nav-item {% if request.endpoint == 'admin_audit' %}active{% endif %}">
+    <i class="fa-solid fa-clipboard-list"></i> Журнал аудита
+  </a>
+  <a href="{{ url_for('admin_roles') }}" class="nav-item {% if request.endpoint == 'admin_roles' %}active{% endif %}">
+    <i class="fa-solid fa-user-shield"></i> Роли
+  </a>
+  {% endif %}
+
+  {% if current_user.is_authenticated and current_user.is_admin and not current_user.is_developer %}
+  <span class="nav-section">Персонал</span>
+  <a href="{{ url_for('admin_roles') }}" class="nav-item {% if request.endpoint == 'admin_roles' %}active{% endif %}">
+    <i class="fa-solid fa-user-shield"></i> Роли
+  </a>
+  <a href="{{ url_for('admin_audit') }}" class="nav-item {% if request.endpoint == 'admin_audit' %}active{% endif %}">
+    <i class="fa-solid fa-clipboard-list"></i> Журнал аудита
+  </a>
+  {% endif %}
+
+  {% if current_user.is_authenticated and (current_user.is_admin or current_user.is_developer) %}
   <span class="nav-section">Администрирование</span>
   <a href="{{ url_for('admin_dashboard') }}" class="nav-item {% if 'admin' in request.endpoint %}active{% endif %}" style="color: var(--primary); font-weight: 600;">
     <i class="fa-solid fa-crown"></i> Панель администратора
-    {% set pending_reports = stats.total_reports if stats else 0 %}
+    {% set pending_reports = stats.get('total_reports', 0) if stats else 0 %}
     {% if pending_reports > 0 %}
       <span class="nav-badge" style="background: var(--danger);">{{ pending_reports }}</span>
     {% endif %}
@@ -607,28 +703,73 @@
   <a href="{{ url_for('admin_users') }}" class="nav-item {% if request.endpoint == 'admin_users' %}active{% endif %}">
     <i class="fa-solid fa-users-gear"></i> Пользователи
   </a>
+  <a href="{{ url_for('admin_storage') }}" class="nav-item {% if request.endpoint == 'admin_storage' %}active{% endif %}">
+    <i class="fa-solid fa-database"></i> Хранилище
+  </a>
   <a href="{{ url_for('admin_reports') }}" class="nav-item {% if request.endpoint == 'admin_reports' %}active{% endif %}">
     <i class="fa-solid fa-flag"></i> Жалобы
   </a>
   <a href="{{ url_for('admin_verification_requests') }}" class="nav-item {% if request.endpoint == 'admin_verification_requests' %}active{% endif %}">
     <i class="fa-solid fa-circle-check"></i> Запросы на верификацию
-    {% if stats.pending_verification > 0 %}
-    <span class="nav-badge" style="background: var(--warning);">{{ stats.pending_verification }}</span>
+    {% if stats.get('pending_verification', 0) > 0 %}
+    <span class="nav-badge" style="background: var(--warning);">{{ stats.get('pending_verification', 0) }}</span>
     {% endif %}
   </a>
   <a href="{{ url_for('admin_applications') }}" class="nav-item {% if request.endpoint == 'admin_applications' %}active{% endif %}">
     <i class="fa-solid fa-user-tie"></i> Заявки в модераторы
-    {% if stats.pending_admin_apps > 0 %}
-    <span class="nav-badge" style="background: var(--warning);">{{ stats.pending_admin_apps }}</span>
+    {% if stats.get('pending_admin_apps', 0) > 0 %}
+    <span class="nav-badge" style="background: var(--warning);">{{ stats.get('pending_admin_apps', 0) }}</span>
     {% endif %}
   </a>
   <a href="{{ url_for('admin_banners') }}" class="nav-item {% if request.endpoint == 'admin_banners' %}active{% endif %}">
     <i class="fa-solid fa-bullhorn"></i> Инфо-баннеры
-    {% if stats.active_banners > 0 %}
-    <span class="nav-badge" style="background: var(--primary);">{{ stats.active_banners }}</span>
+    {% if stats.get('active_banners', 0) > 0 %}
+    <span class="nav-badge" style="background: var(--primary);">{{ stats.get('active_banners', 0) }}</span>
     {% endif %}
   </a>
   {% endif %}
+
+  {% if current_user.is_authenticated and (current_user.is_admin or current_user.is_developer or current_user.is_creator) %}
+  <span class="nav-section">Центр управления</span>
+  <a href="{{ url_for('pro_control_dashboard') }}" class="nav-item {% if request.endpoint and request.endpoint.startswith('pro_control') %}active{% endif %}" style="color:var(--accent);font-weight:600;">
+    <i class="fa-solid fa-table-columns"></i> Обзор
+  </a>
+  <a href="{{ url_for('pro_control_users') }}" class="nav-item {% if request.endpoint in ['pro_control_users','pro_control_user'] %}active{% endif %}">
+    <i class="fa-solid fa-users-gear"></i> Пользователи
+  </a>
+  <a href="{{ url_for('pro_control_security') }}" class="nav-item {% if request.endpoint == 'pro_control_security' %}active{% endif %}">
+    <i class="fa-solid fa-shield-halved"></i> Безопасность
+    {% if threat_level and threat_level != 'normal' %}
+    <span class="nav-badge" style="background:var(--danger)">!</span>
+    {% endif %}
+  </a>
+  <a href="{{ url_for('pro_control_appeals') }}" class="nav-item {% if request.endpoint == 'pro_control_appeals' %}active{% endif %}">
+    <i class="fa-solid fa-gavel"></i> Апелляции
+    {% if pending_appeals %}<span class="nav-badge">{{ pending_appeals }}</span>{% endif %}
+  </a>
+  <a href="{{ url_for('pro_control_vault') }}" class="nav-item {% if request.endpoint and 'vault' in request.endpoint %}active{% endif %}">
+    <i class="fa-solid fa-key"></i> Ключи
+  </a>
+  {% endif %}
+
+  {% if current_user.is_authenticated and current_user.is_creator %}
+  <a href="{{ url_for('pro_creator_dashboard') }}" class="nav-item {% if request.endpoint == 'pro_creator_dashboard' %}active{% endif %}" style="color:#ffd166;font-weight:600;">
+    <i class="fa-solid fa-crown"></i> Создатель
+  </a>
+  {% endif %}
+
+  <span class="nav-section">Право и защита</span>
+  <a href="{{ url_for('pro_legal_index') }}" class="nav-item {% if request.endpoint and request.endpoint.startswith('pro_legal') %}active{% endif %}">
+    <i class="fa-solid fa-scale-balanced"></i> Правовой центр
+  </a>
+  {% if current_user.is_authenticated %}
+  <a href="{{ url_for('pro_appeals_page') }}" class="nav-item {% if request.endpoint and 'appeal' in request.endpoint %}active{% endif %}">
+    <i class="fa-solid fa-file-shield"></i> Мои апелляции
+  </a>
+  {% endif %}
+  <a href="{{ url_for('pro_transparency') }}" class="nav-item {% if request.endpoint == 'pro_transparency' %}active{% endif %}">
+    <i class="fa-solid fa-chart-pie"></i> Прозрачность
+  </a>
 
   {% if current_user.is_authenticated %}
   <span class="nav-section">Вы</span>
@@ -642,6 +783,16 @@
     <i class="fa-solid fa-arrow-right-from-bracket"></i> Выйти
   </a>
 
+  <div class="sidebar-lang" style="padding:6px 20px 14px">
+    <label style="font-size:10.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.09em">Язык · Language</label>
+    <select onchange="if(window.KD_PRO){KD_PRO.setLanguage(this.value)}"
+            class="pro-select" style="margin-top:6px;padding:7px 10px;font-size:13px">
+      {% for item in languages %}
+      <option value="{{ item.code }}" {% if item.code == lang %}selected{% endif %}>{{ item.flag }} {{ item.native }}</option>
+      {% endfor %}
+    </select>
+  </div>
+
   <div class="sidebar-user">
     <img src="{{ current_user.avatar_url }}" alt="" class="avatar"/>
     <div class="sidebar-user-info">
@@ -650,6 +801,7 @@
     </div>
   </div>
   {% endif %}
+  </div>
 </nav>
 
 <header class="topbar">
@@ -658,6 +810,9 @@
     <div class="logo-mark">K</div>
     <span class="logo-text">Kildear</span>
   </div>
+  <button type="button" class="menu-toggle qp-mobile-btn" data-qp-open aria-label="Быстрый поиск">
+    <i class="fa-solid fa-magnifying-glass"></i>
+  </button>
 </header>
 
 {% with messages = get_flashed_messages(with_categories=true) %}
@@ -682,12 +837,137 @@
 
 <div class="app-shell">
   <div class="main-content">
+    {% if active_broadcast %}
+    <div id="proBroadcast" style="margin:16px 24px 0;padding:14px 18px;border-radius:14px;
+         border:1px solid rgba(124,111,255,.35);background:rgba(124,111,255,.1);
+         display:flex;align-items:flex-start;gap:12px">
+      <i class="fa-solid fa-bullhorn" style="color:var(--primary);margin-top:2px"></i>
+      <div style="flex:1">
+        <strong>{{ active_broadcast.title }}</strong>
+        <div class="pro-sub" style="margin-top:3px">{{ active_broadcast.body }}</div>
+      </div>
+      <button onclick="this.parentElement.remove()"
+              style="background:none;border:none;color:var(--text-muted);cursor:pointer">✕</button>
+    </div>
+    {% endif %}
+    {% if current_user.is_authenticated and current_user.is_frozen %}
+    <div style="margin:16px 24px 0;padding:12px 18px;border-radius:14px;
+         border:1px solid rgba(245,158,11,.4);background:rgba(245,158,11,.08);
+         display:flex;align-items:center;gap:12px;font-size:13.5px">
+      <i class="fa-solid fa-snowflake" style="color:var(--warning)"></i>
+      <span style="flex:1">Аккаунт заморожен — публикации и сообщения недоступны.
+        {% if current_user.frozen_reason %}Причина: {{ current_user.frozen_reason }}.{% endif %}</span>
+      <a class="pro-btn pro-btn-sm" href="{{ url_for('pro_frozen') }}">Подробнее</a>
+    </div>
+    {% endif %}
+    {% if current_user.is_authenticated and email_verification_required and not current_email_verified %}
+    <div style="margin:16px 24px 0;padding:12px 18px;border-radius:14px;
+         border:1px solid rgba(0,212,255,.4);background:rgba(0,212,255,.07);
+         display:flex;align-items:center;gap:12px;font-size:13.5px">
+      <i class="fa-solid fa-envelope-circle-check" style="color:var(--accent)"></i>
+      <span style="flex:1">Подтвердите e-mail
+        <strong>{{ current_user.email }}</strong> — иначе не получится войти после выхода.</span>
+      <a class="pro-btn pro-btn-sm pro-btn-primary"
+         href="{{ url_for('pro_verify_sent', email=current_user.email) }}">Подтвердить</a>
+    </div>
+    {% endif %}
     {% block content %}{% endblock %}
   </div>
 </div>
 
+<div class="pwa-banner" id="pwaBanner" role="dialog" aria-label="Установка приложения">
+  <img src="{{ url_for('static', filename='pwa/icon-192.png') }}" alt="" width="40" height="40">
+  <div style="flex:1;min-width:170px">
+    <strong style="font-size:13.5px">Установить Kildear</strong>
+    <div class="pro-sub" id="pwaBannerText">Отдельная иконка, полный экран и офлайн-режим.</div>
+  </div>
+  <button class="pro-btn pro-btn-sm pro-btn-primary" id="pwaBannerInstall" type="button">Установить</button>
+  <button class="pro-btn pro-btn-sm" id="pwaBannerClose" type="button" aria-label="Закрыть">✕</button>
+</div>
+
+<div class="cookie-banner" id="cookieBanner" role="dialog" aria-label="Согласие на cookie">
+  <i class="fa-solid fa-cookie-bite" style="color:var(--primary);font-size:20px"></i>
+  <p>
+    Мы используем обязательные cookie для входа и — только с вашего согласия — аналитические.
+    Подробнее в <a href="{{ url_for('pro_legal_doc', slug='cookies') }}">политике cookie</a> и
+    <a href="{{ url_for('pro_legal_doc', slug='privacy') }}">политике конфиденциальности</a>.
+  </p>
+  <div class="pro-row" style="gap:8px">
+    <label style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:5px">
+      <input type="checkbox" id="cookieAnalytics"> Аналитика
+    </label>
+    <label style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:5px">
+      <input type="checkbox" id="cookieMarketing"> Маркетинг
+    </label>
+    <button class="pro-btn pro-btn-sm" id="cookieSaveChoice" type="button">Сохранить</button>
+    <button class="pro-btn pro-btn-sm" id="cookieAcceptNecessary" type="button">Только необходимые</button>
+    <button class="pro-btn pro-btn-sm pro-btn-primary" id="cookieAcceptAll" type="button">Принять всё</button>
+  </div>
+</div>
+
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+<div class="qp-overlay" id="qpOverlay" aria-hidden="true">
+  <div class="qp-dialog" role="dialog" aria-modal="true" aria-label="Быстрый переход по сайту">
+    <div class="qp-head">
+      <i class="fa-solid fa-magnifying-glass"></i>
+      <input id="qpInput" type="search" placeholder="Люди, группы, каналы, посты, действия…"
+             autocomplete="off" spellcheck="false" aria-label="Поиск по сайту">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="qp-body" id="qpResults" role="listbox" aria-label="Результаты"></div>
+    <div class="qp-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> выбрать</span>
+      <span><kbd>Enter</kbd> открыть</span>
+      <span class="qp-foot-hint"><kbd>Ctrl</kbd>+<kbd>K</kbd> закрыть</span>
+    </div>
+  </div>
+</div>
+
+<script>
+window.QP_COMMANDS = [
+  {"title":"Главная","subtitle":"Лента","url":"{{ url_for('index') }}","icon":"fa-house","keywords":"лента главная feed home"},
+  {"title":"Сообщения","subtitle":"Чаты и диалоги","url":"{{ url_for('chat_list') }}","icon":"fa-comment-dots","keywords":"чат сообщения мессенджер messages"},
+  {"title":"Поиск","subtitle":"Люди, посты, группы","url":"{{ url_for('search') }}","icon":"fa-magnifying-glass","keywords":"поиск search найти"},
+  {% if current_user.is_authenticated %}
+  {"title":"Уведомления","subtitle":"Что нового","url":"{{ url_for('notifications') }}","icon":"fa-bell","keywords":"уведомления notifications"},
+  {"title":"Мой профиль","subtitle":"@{{ current_user.username }}","url":"{{ url_for('profile', username=current_user.username) }}","icon":"fa-user","keywords":"профиль аккаунт profile"},
+  {"title":"Новый пост","subtitle":"Поделиться мыслью","url":"{{ url_for('create_post') }}","icon":"fa-plus","keywords":"создать пост новый create post"},
+  {"title":"Группы","subtitle":"Сообщества","url":"{{ url_for('groups') }}","icon":"fa-users","keywords":"группы сообщества groups"},
+  {"title":"Каналы","subtitle":"Публикации","url":"{{ url_for('channels') }}","icon":"fa-bullhorn","keywords":"каналы channels"},
+  {"title":"Боты","subtitle":"Мои боты","url":"{{ url_for('bots_page') }}","icon":"fa-robot","keywords":"боты боты bots"},
+  {"title":"Каталог ботов","subtitle":"Найти бота","url":"{{ url_for('pro_bots_explore') }}","icon":"fa-compass","keywords":"каталог ботов explore"},
+  {"title":"Настройки","subtitle":"Аккаунт и интерфейс","url":"{{ url_for('settings_index') }}","icon":"fa-gear","keywords":"настройки settings"},
+  {"title":"Безопасность","subtitle":"Пароль, 2FA, сессии","url":"{{ url_for('settings_security') }}","icon":"fa-shield-halved","keywords":"безопасность пароль 2fa сессии security"},
+  {"title":"Ключи шифрования","subtitle":"Мои ключи","url":"{{ url_for('pro_keys_page') }}","icon":"fa-key","keywords":"ключи шифрование keys crypto"},
+  {"title":"Приложение","subtitle":"Установка на телефон и ПК","url":"{{ url_for('pro_settings_app') }}","icon":"fa-mobile-screen","keywords":"приложение pwa установить app"},
+  {"title":"Язык","subtitle":"13 языков: СНГ, английский, китайский","url":"{{ url_for('settings_language') }}","icon":"fa-language","keywords":"язык language"},
+  {"title":"Экспорт данных","subtitle":"Скачать аккаунт","url":"{{ url_for('settings_export_data') }}","icon":"fa-download","keywords":"экспорт данные скачать export"},
+  {% endif %}
+  {"title":"Правовой центр","subtitle":"Документы и правила","url":"{{ url_for('pro_legal_index') }}","icon":"fa-scale-balanced","keywords":"право правила legal документы"},
+  {% if current_user.is_authenticated and (current_user.is_admin or current_user.is_developer or current_user.is_creator) %}
+  {"title":"Центр управления","subtitle":"Админ-панель","url":"{{ url_for('pro_control_dashboard') }}","icon":"fa-sliders","keywords":"центр управления админ control admin"},
+  {"title":"Пользователи","subtitle":"Управление аккаунтами","url":"{{ url_for('pro_control_users') }}","icon":"fa-user-gear","keywords":"пользователи users аккаунты"},
+  {"title":"Безопасность системы","subtitle":"WAF, угрозы, IP","url":"{{ url_for('pro_control_security') }}","icon":"fa-shield-halved","keywords":"безопасность waf ip угрозы security"},
+  {"title":"Апелляции","subtitle":"Жалобы и разбор","url":"{{ url_for('pro_control_appeals') }}","icon":"fa-gavel","keywords":"апелляции жалобы appeals"},
+  {"title":"Хранилище ключей","subtitle":"Escrow и аудит","url":"{{ url_for('pro_control_vault') }}","icon":"fa-key","keywords":"ключи vault escrow"},
+  {"title":"Система","subtitle":"Флаги и настройки","url":"{{ url_for('pro_control_system') }}","icon":"fa-server","keywords":"система флаги system"},
+  {"title":"Почта","subtitle":"SMTP и outbox","url":"{{ url_for('pro_control_mail') }}","icon":"fa-envelope","keywords":"почта smtp mail"},
+  {"title":"Защита аккаунтов","subtitle":"Особая защита","url":"{{ url_for('pro_control_protection') }}","icon":"fa-lock","keywords":"защита protection"},
+  {% endif %}
+  {% if current_user.is_authenticated and current_user.is_creator %}
+  {"title":"Панель Создателя","subtitle":"Высшая роль","url":"{{ url_for('pro_creator_dashboard') }}","icon":"fa-crown","keywords":"создатель creator создатель"},
+  {% endif %}
+  {% if not current_user.is_authenticated %}
+  {"title":"Войти","subtitle":"В аккаунт Kildear","url":"{{ url_for('login') }}","icon":"fa-right-to-bracket","keywords":"вход войти login"},
+  {"title":"Регистрация","subtitle":"Создать аккаунт","url":"{{ url_for('register') }}","icon":"fa-user-plus","keywords":"регистрация register"},
+  {% endif %}
+];
+</script>
+<script src="{{ url_for('static', filename='quick.js') }}"></script>
 <script src="{{ url_for('static', filename='main.js') }}"></script>
+<script src="{{ url_for('static', filename='pro.js') }}"></script>
+<script src="{{ url_for('static', filename='crypto.js') }}"></script>
+<script src="{{ url_for('static', filename='calls.js') }}"></script>
 {% block scripts %}{% endblock %}
 <script>
   function openSidebar()  {
@@ -698,6 +978,26 @@
     document.getElementById('sidebar').classList.remove('open');
     document.getElementById('sidebarOverlay').classList.remove('open');
   }
+
+  // Страховка для левой панели: высота под viewport, даже если flex/calc
+  // в конкретном браузере посчитались неправильно.
+  function fitSidebarScroll() {
+    const nav = document.getElementById('sidebar');
+    const scroll = document.getElementById('sidebarScroll');
+    if (!nav || !scroll) return;
+    const logo = nav.querySelector('.sidebar-logo');
+    const logoHeight = logo ? logo.getBoundingClientRect().height : 76;
+    const trigger = nav.querySelector('.qp-trigger');
+    const triggerHeight = trigger ? trigger.getBoundingClientRect().height + 10 : 0;
+    const available = Math.max(140, window.innerHeight - logoHeight - triggerHeight - 20);
+    scroll.style.maxHeight = available + 'px';
+  }
+  window.addEventListener('resize', fitSidebarScroll);
+  window.addEventListener('orientationchange', fitSidebarScroll);
+  document.addEventListener('DOMContentLoaded', function () {
+    fitSidebarScroll();
+    setTimeout(fitSidebarScroll, 300);
+  });
 
   function openMedia(src, type) {
     const c = document.getElementById('mediaOverlayContent');
@@ -721,7 +1021,7 @@
     document.querySelectorAll('.flash').forEach(f => f.remove());
   }, 5000);
 
-  // ========== ИНФОРМАЦИОННЫЕ БАННЕРЫ ==========
+  // ========== РРќР¤РћР РњРђР¦РРћРќРќР«Р• Р‘РђРќРќР•Р Р« ==========
   let shownBanners = JSON.parse(sessionStorage.getItem('shownBanners') || '[]');
 
   function showNextBanner() {
@@ -805,3 +1105,4 @@
 </script>
 </body>
 </html>
+

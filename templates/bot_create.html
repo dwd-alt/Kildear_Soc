@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}Конструктор бота — Kildear{% endblock %}
+{% block content %}
+<style>
+.gen-wrap{max-width:720px;margin:0 auto;padding:20px 16px;display:flex;flex-direction:column;min-height:calc(100vh - 80px)}
+.gen-head{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.gen-head .avatar{width:44px;height:44px;border-radius:50%;background:rgba(108,99,255,.15);display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--primary)}
+.gen-chat{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:12px 4px}
+.msg{max-width:82%;padding:11px 14px;border-radius:14px;font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.msg.bot{background:var(--card);border:1px solid var(--border);align-self:flex-start;border-bottom-left-radius:4px}
+.msg.user{background:var(--primary);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
+.gen-input{display:flex;gap:8px;margin-top:12px}
+.gen-input input{flex:1;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-size:14px}
+.token-box{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px;margin-top:12px;font-family:monospace;font-size:13px;word-break:break-all}
+</style>
+
+<div class="gen-wrap">
+    <div class="gen-head">
+        <div class="avatar"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+        <div>
+            <div style="font-weight:700;font-size:17px;">Конструктор бота</div>
+            <div style="font-size:12.5px;color:var(--text-muted);">Имя, юзернейм, описание — и вы получите API-ключ</div>
+        </div>
+    </div>
+
+    <div class="gen-chat" id="genChat"></div>
+
+    <div class="gen-input" id="genInputRow">
+        <input id="genInput" placeholder="Напишите ответ…" autocomplete="off">
+        <button class="btn btn-primary" id="genSend" type="button">Отправить</button>
+    </div>
+</div>
+
+<script>
+const state = { step: 0, name: "", username: "", description: "", webhook_url: "" };
+
+const chat = document.getElementById('genChat');
+const input = document.getElementById('genInput');
+const sendBtn = document.getElementById('genSend');
+const inputRow = document.getElementById('genInputRow');
+
+function botSay(text) {
+    const el = document.createElement('div');
+    el.className = 'msg bot';
+    el.textContent = text;
+    chat.appendChild(el);
+    chat.scrollTop = chat.scrollHeight;
+}
+function userSay(text) {
+    const el = document.createElement('div');
+    el.className = 'msg user';
+    el.textContent = text;
+    chat.appendChild(el);
+    chat.scrollTop = chat.scrollHeight;
+}
+function setInput(enabled, placeholder) {
+    inputRow.style.display = enabled ? 'flex' : 'none';
+    if (placeholder) input.placeholder = placeholder;
+    if (enabled) input.focus();
+}
+function slugify(value) {
+    return (value || '').toLowerCase().trim().replace(/^@+/, '')
+        .replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30);
+}
+
+function askName() {
+    setInput(true, 'Например: Магазин кроссовок');
+    botSay('Привет! Соберём бота.\n\nШаг 1. Как его зовут?');
+}
+
+function afterName(value) {
+    state.name = value.trim();
+    if (state.name.length < 2) { botSay('Слишком коротко, попробуйте ещё раз.'); return; }
+    userSay(state.name);
+    state.username = slugify(state.name);
+    state.step = 1;
+    botSay(`Шаг 2. Придумайте юзернейм (латиница, цифры, _).\n\nПредлагаю: @${state.username}\nНапишите свой или отправьте «да».`);
+}
+
+function afterUsername(value) {
+    const v = value.trim().toLowerCase();
+    state.username = (v === 'да' || v === 'yes') ? state.username : slugify(v);
+    if (!/^[a-z0-9_]{3,30}$/.test(state.username)) {
+        botSay('Юзернейм: 3–30 символов, только a-z, 0-9 и _. Попробуйте снова.');
+        return;
+    }
+    userSay('@' + state.username);
+    state.step = 2;
+    botSay('Шаг 3. Опишите бота в одном-двух предложениях — это будет описание профиля.');
+}
+
+function afterDescription(value) {
+    state.description = value.trim();
+    if (state.description.length < 3) { botSay('Добавьте чуть больше текста.'); return; }
+    userSay(state.description);
+    state.step = 3;
+    botSay('Шаг 4. Куда присылать сообщения (ваш сервер)?\n\nВставьте URL вебхука, например https://mysite.ru/hook\nИли отправьте «-», чтобы пока без вебхука.');
+}
+
+function afterWebhook(value) {
+    const v = value.trim();
+    if (v !== '-' && !/^https?:\/\//.test(v)) {
+        botSay('Нужен адрес с http:// или https://, либо «-».');
+        return;
+    }
+    state.webhook_url = v === '-' ? '' : v;
+    userSay(state.webhook_url || 'Без вебхука');
+    botSay(`Проверьте:\n\nИмя: ${state.name}\nЮзернейм: @${state.username}\nОписание: ${state.description}\nВебхук: ${state.webhook_url || 'нет'}\n\nСоздаём? После создания вы получите API-ключ.`);
+    state.step = 4;
+    setInput(false);
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-primary';
+    btn.style.alignSelf = 'flex-start';
+    btn.textContent = 'Создать бота и получить ключ';
+    btn.onclick = createBot;
+    chat.appendChild(btn);
+    chat.scrollTop = chat.scrollHeight;
+}
+
+function handleSend() {
+    const value = input.value.trim();
+    if (!value) return;
+    input.value = '';
+    if (state.step === 0) { afterName(value); }
+    else if (state.step === 1) { afterUsername(value); }
+    else if (state.step === 2) { afterDescription(value); }
+    else if (state.step === 3) { afterWebhook(value); }
+}
+
+async function createBot() {
+    setInput(false);
+    botSay('Создаю…');
+    try {
+        const res = await fetch('/bots/create', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content,
+            },
+            body: JSON.stringify({
+                name: state.name,
+                username: state.username,
+                description: state.description,
+                webhook_url: state.webhook_url,
+                welcome: `Привет! Я ${state.name}. ${state.description}`.slice(0, 900),
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Ошибка создания');
+        botSay(`Бот @${data.bot.username} создан! 🎉\n\nВаш API-ключ (показывается один раз):`);
+        const box = document.createElement('div');
+        box.className = 'token-box';
+        box.textContent = data.token;
+        chat.appendChild(box);
+        botSay('Базовая команда — только /start. Все остальные команды обрабатывайте на своём сервере.\n\nПример запроса:\n\ncurl -X POST ' + location.origin + '/api/bot/sendMessage \\\n -H "Authorization: Bearer ' + data.token.slice(0, 12) + '…" \\\n -H "Content-Type: application/json" \\\n -d \'{"chat_id": 1, "text": "Привет!"}\'');
+        const link = document.createElement('a');
+        link.className = 'btn btn-primary';
+        link.href = data.url;
+        link.textContent = 'Открыть настройки бота';
+        link.style.alignSelf = 'flex-start';
+        chat.appendChild(link);
+        chat.scrollTop = chat.scrollHeight;
+    } catch (e) {
+        botSay('Не получилось: ' + e.message);
+    }
+}
+
+sendBtn.onclick = handleSend;
+input.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleSend(); });
+askName();
+</script>
+{% endblock %}

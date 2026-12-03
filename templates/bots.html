@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Мои боты — Kildear{% endblock %}
+{% block content %}
+<style>
+.bots-wrap{max-width:860px;margin:0 auto;padding:28px 16px}
+.bots-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+.bots-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
+.bot-card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:10px}
+.bot-top{display:flex;gap:12px;align-items:center}
+.bot-top img{width:52px;height:52px;border-radius:50%;object-fit:cover}
+.bot-name{font-weight:700;font-size:16px}
+.bot-user{font-size:12.5px;color:var(--text-muted)}
+.bot-desc{font-size:13px;color:var(--text-muted);min-height:36px}
+.bot-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}
+.chip{font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(108,99,255,.15);color:var(--primary)}
+.chip.off{background:rgba(239,68,68,.15);color:#ef4444}
+.empty-bots{padding:50px;text-align:center;color:var(--text-muted);background:var(--card);border:1px dashed var(--border);border-radius:16px}
+</style>
+
+<div class="bots-wrap">
+    <div class="bots-head">
+        <div>
+            <h1 style="margin:0 0 4px;font-size:24px;"><i class="fa-solid fa-robot" style="color:var(--primary)"></i> Мои боты</h1>
+            <p style="margin:0;color:var(--text-muted);font-size:14px;">Бот живёт на вашем сервере, а Kildear доставляет ему сообщения.</p>
+        </div>
+        <div style="display:flex;gap:8px">
+            <a href="{{ url_for('pro_bots_explore') }}" class="btn btn-outline"><i class="fa-solid fa-store"></i> Каталог</a>
+            <a href="{{ url_for('bots_create') }}" class="btn btn-primary"><i class="fa-solid fa-plus"></i> Создать бота</a>
+        </div>
+    </div>
+
+    {% if bots %}
+    <div class="bots-grid">
+        {% for bot in bots %}
+        <div class="bot-card">
+            <div class="bot-top">
+                <img src="{{ bot.avatar_url }}" alt="{{ bot.username }}">
+                <div>
+                    <div class="bot-name">{{ bot.display_name or bot.username }}
+                        {% if bot.is_verified %}<i class="fa-solid fa-circle-check" style="color:#3b82f6;font-size:12px;"></i>{% endif %}
+                    </div>
+                    <div class="bot-user">@{{ bot.username }}</div>
+                </div>
+            </div>
+            <div class="bot-desc">{{ bot.bio or 'Без описания' }}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <span class="chip {{ '' if bot.bot_enabled else 'off' }}">{{ 'включён' if bot.bot_enabled else 'выключен' }}</span>
+                <span class="chip">{{ bot_commands_count(bot) }} команд</span>
+                {% if bot.bot_webhook_url %}<span class="chip">webhook</span>{% endif %}
+            </div>
+            <div class="bot-actions">
+                <a class="btn btn-outline btn-sm" href="{{ url_for('bot_manage', bot_id=bot.id) }}">Настроить</a>
+                <a class="btn btn-primary btn-sm" href="{{ url_for('chat', username=bot.username) }}">Открыть чат</a>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-bots">
+        <i class="fa-solid fa-robot" style="font-size:40px;margin-bottom:12px;display:block;"></i>
+        У вас пока нет ботов. Создайте первого — конструктор сам подскажет шаги.
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

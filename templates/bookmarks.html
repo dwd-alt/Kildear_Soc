@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Закладки — Kildear{% endblock %}
+{% block content %}
+<div style="max-width:760px;margin:0 auto;padding:28px 16px;">
+    <h1 style="font-size:24px;margin:0 0 18px;"><i class="fa-solid fa-bookmark"></i> Закладки</h1>
+    {% for post in posts %}
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:12px;">
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px;">
+            <img src="{{ post.author.avatar_url }}" style="width:36px;height:36px;border-radius:50%;" alt="">
+            <div>
+                <a href="{{ url_for('profile', username=post.author.username) }}" style="color:var(--text);font-weight:600;">
+                    {{ post.author.display_name or post.author.username }}
+                </a>
+                <div style="font-size:12px;color:var(--text-muted);">@{{ post.author.username }} · {{ post.created_at|timeago }}</div>
+            </div>
+        </div>
+        <a href="{{ url_for('view_post', post_id=post.id) }}" style="color:var(--text);text-decoration:none;">
+            <div style="white-space:pre-wrap;">{{ post.content[:400] }}</div>
+        </a>
+        {% if post.media_url and post.media_type == 'image' %}
+        <img src="{{ post.media_url }}" style="max-width:100%;border-radius:10px;margin-top:10px;" alt="">
+        {% endif %}
+    </div>
+    {% else %}
+    <div style="text-align:center;padding:60px;color:var(--text-muted);background:var(--card);border-radius:14px;">
+        Вы ещё не сохранили ни одного поста.
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}

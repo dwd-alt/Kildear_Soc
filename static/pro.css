@@ -1,0 +1,548 @@
+/* ==========================================================================
+   Kildear PRO — общие стили для Центра управления, права, безопасности,
+   хранилища ключей и настроек. Использует переменные из base.html.
+   ========================================================================== */
+
+.pro-page {
+  padding: 28px 32px 60px;
+  max-width: 1240px;
+  margin: 0 auto;
+}
+
+.pro-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+
+.pro-head h1 {
+  font-family: var(--font-head, "Syne", sans-serif);
+  font-size: 28px;
+  margin: 0 0 6px;
+  letter-spacing: -0.5px;
+}
+
+.pro-head p {
+  color: var(--text-muted);
+  margin: 0;
+  font-size: 14px;
+  max-width: 720px;
+  line-height: 1.55;
+}
+
+.pro-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--primary);
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+/* ── Кнопки ───────────────────────────────────────────────────────────── */
+.pro-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  padding: 9px 16px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: none;
+  transition: transform .15s ease, border-color .15s ease, background .15s ease;
+  font-family: inherit;
+}
+
+.pro-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-hover);
+  background: var(--card-hover);
+}
+
+.pro-btn-primary {
+  background: linear-gradient(135deg, var(--primary), #9b8fff);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(124, 111, 255, .25);
+}
+
+.pro-btn-primary:hover {
+  background: linear-gradient(135deg, #8a7dff, #a99dff);
+}
+
+.pro-btn-danger {
+  background: rgba(239, 68, 68, .12);
+  border-color: rgba(239, 68, 68, .35);
+  color: #ff8b8b;
+}
+
+.pro-btn-danger:hover {
+  background: rgba(239, 68, 68, .2);
+}
+
+.pro-btn-sm {
+  padding: 6px 11px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.pro-btn[disabled] {
+  opacity: .55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* ── Карточки и сетки ─────────────────────────────────────────────────── */
+.pro-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.pro-grid-2 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.pro-grid-3 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.pro-grid-4 { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+
+.pro-card {
+  background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.012));
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px;
+  position: relative;
+  overflow: hidden;
+}
+
+.pro-card h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pro-card .pro-sub {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.pro-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px;
+}
+
+.pro-stat .num {
+  font-size: 26px;
+  font-weight: 700;
+  font-family: var(--font-head, "Syne", sans-serif);
+  letter-spacing: -0.5px;
+}
+
+.pro-stat .lbl {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: .08em;
+}
+
+.pro-stat .ico {
+  position: absolute;
+  right: 14px;
+  top: 14px;
+  font-size: 20px;
+  opacity: .35;
+  color: var(--primary);
+}
+
+/* ── Бейджи ───────────────────────────────────────────────────────────── */
+.pro-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.pro-badge-ok      { background: rgba(34, 211, 160, .12); color: #3ee0b0; border-color: rgba(34,211,160,.3); }
+.pro-badge-warn    { background: rgba(245, 158, 11, .12); color: #fbbf24; border-color: rgba(245,158,11,.3); }
+.pro-badge-danger  { background: rgba(239, 68, 68, .12);  color: #ff8b8b; border-color: rgba(239,68,68,.3); }
+.pro-badge-info    { background: rgba(124, 111, 255, .14); color: #a99dff; border-color: rgba(124,111,255,.32); }
+.pro-badge-muted   { background: rgba(255,255,255,.06); color: var(--text-muted); border-color: var(--border); }
+.pro-badge-creator { background: linear-gradient(135deg, rgba(255,193,7,.2), rgba(255,87,34,.18));
+                     color: #ffd166; border-color: rgba(255,193,7,.45); }
+
+/* ── Таблицы ──────────────────────────────────────────────────────────── */
+.pro-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: auto;
+  background: var(--surface);
+}
+
+.pro-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  min-width: 620px;
+}
+
+.pro-table th {
+  text-align: left;
+  padding: 11px 14px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .07em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  background: rgba(255,255,255,.02);
+  white-space: nowrap;
+}
+
+.pro-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.pro-table tr:last-child td { border-bottom: none; }
+.pro-table tr:hover td { background: rgba(255,255,255,.02); }
+
+.pro-table .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+/* ── Вкладки / навигация центра ───────────────────────────────────────── */
+.pro-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 22px;
+  padding-bottom: 10px;
+}
+
+.pro-tab {
+  padding: 8px 14px;
+  border-radius: 9px;
+  font-size: 13px;
+  color: var(--text-muted);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid transparent;
+}
+
+.pro-tab:hover { background: var(--card-hover); color: var(--text); }
+.pro-tab.active {
+  background: rgba(124,111,255,.14);
+  color: #b9b0ff;
+  border-color: rgba(124,111,255,.3);
+}
+
+/* ── Формы ────────────────────────────────────────────────────────────── */
+.pro-field { margin-bottom: 14px; }
+
+.pro-field label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+
+.pro-input,
+.pro-select,
+.pro-textarea {
+  width: 100%;
+  padding: 10px 13px;
+  background: rgba(255,255,255,.04);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 14px;
+  font-family: inherit;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.pro-input:focus,
+.pro-select:focus,
+.pro-textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(124,111,255,.15);
+}
+
+.pro-textarea { min-height: 96px; resize: vertical; line-height: 1.55; }
+
+.pro-hint { font-size: 11.5px; color: var(--text-muted); margin-top: 5px; }
+
+/* ── Юридические документы ────────────────────────────────────────────── */
+.legal-hero {
+  border: 1px solid rgba(124,111,255,.25);
+  border-radius: 22px;
+  padding: 34px;
+  background:
+    radial-gradient(circle at 12% 10%, rgba(124,111,255,.22), transparent 45%),
+    radial-gradient(circle at 88% 88%, rgba(0,212,255,.12), transparent 40%),
+    linear-gradient(180deg, #12121f, #0b0b14);
+  margin-bottom: 24px;
+}
+
+.legal-hero h1 { font-size: 32px; margin: 0 0 10px; }
+.legal-hero p { color: var(--text-muted); max-width: 760px; line-height: 1.65; margin: 0; }
+
+.legal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.legal-item {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  text-decoration: none;
+  color: var(--text);
+  transition: border-color .15s ease, transform .15s ease;
+}
+
+.legal-item:hover {
+  border-color: rgba(124,111,255,.4);
+  transform: translateY(-2px);
+}
+
+.legal-item .li {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(124,111,255,.14);
+  color: #a99dff;
+  font-size: 16px;
+}
+
+.legal-item h4 { margin: 0 0 4px; font-size: 14px; }
+.legal-item p { margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+
+.legal-doc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 28px;
+  align-items: start;
+}
+
+.legal-body {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 30px 34px;
+  line-height: 1.75;
+  font-size: 14.5px;
+}
+
+.legal-body h2 {
+  font-size: 18px;
+  margin: 30px 0 10px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.legal-body h2:first-of-type { border-top: none; padding-top: 0; margin-top: 6px; }
+.legal-body p { margin: 0 0 12px; color: #cfcfe0; }
+.legal-body ul { color: #cfcfe0; padding-left: 20px; }
+
+.legal-side { position: sticky; top: 84px; display: grid; gap: 14px; }
+
+.legal-basis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 18px;
+}
+
+.legal-basis span {
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(0,212,255,.08);
+  border: 1px solid rgba(0,212,255,.22);
+  color: #7fe5ff;
+}
+
+/* ── Модальное окно действий ──────────────────────────────────────────── */
+.pro-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 4, 10, .72);
+  backdrop-filter: blur(6px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 10050;
+  padding: 20px;
+}
+
+.pro-modal.open { display: flex; }
+
+.pro-modal-card {
+  width: 100%;
+  max-width: 480px;
+  background: #12121f;
+  border: 1px solid rgba(255,255,255,.1);
+  border-radius: 18px;
+  padding: 24px;
+  max-height: 88vh;
+  overflow: auto;
+  box-shadow: 0 30px 80px rgba(0,0,0,.6);
+}
+
+.pro-modal-card h3 { margin: 0 0 6px; font-size: 17px; }
+.pro-modal-card .pro-sub { margin-bottom: 18px; }
+
+.pro-modal-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+/* ── Cookie-баннер ────────────────────────────────────────────────────── */
+.cookie-banner {
+  position: fixed;
+  left: 18px;
+  right: 18px;
+  bottom: 18px;
+  z-index: 9000;
+  display: none;
+  align-items: center;
+  gap: 18px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  border: 1px solid rgba(124,111,255,.3);
+  background: rgba(18, 18, 31, .97);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 18px 50px rgba(0,0,0,.5);
+  flex-wrap: wrap;
+}
+
+.cookie-banner.show { display: flex; }
+.cookie-banner p { margin: 0; font-size: 13px; color: var(--text-muted); flex: 1; min-width: 220px; line-height: 1.5; }
+.cookie-banner a { color: #a99dff; }
+
+/* ── PWA-баннер установки ─────────────────────────────────────────────── */
+.pwa-banner {
+  position: fixed;
+  right: 18px;
+  bottom: 92px;
+  z-index: 8990;
+  display: none;
+  align-items: center;
+  gap: 12px;
+  max-width: 560px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(124, 111, 255, .32);
+  background: rgba(18, 18, 31, .97);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .5);
+  flex-wrap: wrap;
+}
+
+.pwa-banner.show { display: flex; }
+.pwa-banner img { border-radius: 10px; flex: 0 0 40px; }
+
+@media (max-width: 720px) {
+  .pwa-banner {
+    left: 12px;
+    right: 12px;
+    bottom: 84px;
+    max-width: none;
+  }
+}
+
+/* ── Мелочи ───────────────────────────────────────────────────────────── */
+.pro-empty {
+  text-align: center;
+  padding: 46px 20px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+.pro-empty i { font-size: 30px; display: block; margin-bottom: 10px; opacity: .5; }
+
+.pro-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pro-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--border);
+}
+
+.pro-kv {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 8px 14px;
+  font-size: 13px;
+}
+
+.pro-kv dt { color: var(--text-muted); }
+.pro-kv dd { margin: 0; word-break: break-word; }
+
+.pro-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  background: rgba(255,255,255,.05);
+  padding: 2px 7px;
+  border-radius: 6px;
+  word-break: break-all;
+}
+
+.pro-divider { height: 1px; background: var(--border); margin: 22px 0; }
+
+.pro-danger-zone {
+  border: 1px solid rgba(239,68,68,.3);
+  border-radius: 14px;
+  padding: 18px;
+  background: rgba(239,68,68,.05);
+}
+
+@media (max-width: 860px) {
+  .pro-page { padding: 18px 14px 60px; }
+  .legal-doc { grid-template-columns: 1fr; }
+  .legal-side { position: static; }
+  .legal-body { padding: 22px 18px; }
+  .legal-hero { padding: 24px 20px; }
+  .pro-head h1 { font-size: 22px; }
+}

@@ -20,6 +20,8 @@ import string
 import hashlib
 import hmac
 import io
+import html as html_lib
+import threading
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
@@ -156,8 +158,45 @@ def compress_and_save_image(file, subfolder: str, max_size_mb: float = 1.0) -> O
 
 
 # Настройка логирования
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+)
 logger = logging.getLogger(__name__)
+_START_TIME = time.time()
+
+
+def _load_dotenv(path: Optional[str] = None) -> None:
+    """Минимальный загрузчик .env (без python-dotenv).
+
+    Читает KEY=VALUE, игнорирует комментарии, не перезаписывает уже заданные
+    переменные окружения. Нужен, чтобы MAIL_*, SECRET_KEY и OAuth-ключи
+    подхватывались из .env так, как обещает README.
+    """
+    path = path or os.path.join(os.path.abspath(os.path.dirname(__file__)), ".env")
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                if key.startswith("export "):
+                    key = key[7:].strip()
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                    value = value[1:-1]
+                if key and key not in os.environ:
+                    os.environ[key] = value
+        logger.info("Загружены переменные из .env")
+    except OSError as exc:
+        logger.warning("Не удалось прочитать .env: %s", exc)
+
+
+_load_dotenv()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -166,31 +205,67 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 
 # Определяем окружение
-is_production = os.environ.get('FLASK_ENV') == 'production'
-is_render = False
+is_production = os.environ.get('FLASK_ENV', '').lower() == 'production'
+is_render = os.environ.get('RENDER', '').lower() in ('1', 'true', 'yes')
 is_windows = platform.system() == 'Windows'
 
 # Определяем базовую директорию
 basedir = os.path.abspath(os.path.dirname(__file__))
+instance_dir = os.path.join(basedir, 'instance')
+os.makedirs(instance_dir, exist_ok=True)
 
-# Настройка базы данных (всегда используем PostgreSQL)
-database_url = os.environ.get('DATABASE_URL', '')
+
+def _load_or_create_secret_key() -> str:
+    """Стабильный SECRET_KEY: из окружения либо из instance/secret_key.
+
+    Раньше ключ генерировался заново при каждом старте, из-за чего все сессии,
+    CSRF-токены и «запомнить меня» ломались после перезапуска.
+    """
+    env_key = os.environ.get("SECRET_KEY", "").strip()
+    if env_key:
+        return env_key
+    key_path = os.path.join(instance_dir, "secret_key")
+    try:
+        if os.path.exists(key_path):
+            with open(key_path, "r", encoding="utf-8") as fh:
+                key = fh.read().strip()
+            if len(key) >= 32:
+                return key
+        key = secrets.token_hex(32)
+        with open(key_path, "w", encoding="utf-8") as fh:
+            fh.write(key)
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+        logger.warning("SECRET_KEY не задан — сгенерирован и сохранён в instance/secret_key")
+        return key
+    except OSError as exc:  # read-only FS (например, контейнер)
+        logger.warning("Не удалось сохранить SECRET_KEY (%s), использую временный ключ", exc)
+        return os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+
+
+# Настройка базы данных: PostgreSQL при наличии DATABASE_URL, иначе локальный SQLite.
+# Это позволяет запустить проект «из коробки» без установки PostgreSQL.
+database_url = os.environ.get('DATABASE_URL', '').strip()
 if database_url:
     if database_url.startswith('postgres://'):
         database_url = database_url.replace('postgres://', 'postgresql://', 1)
-    if '?' in database_url:
-        SQLALCHEMY_DATABASE_URI = database_url + '&sslmode=require'
-    else:
-        SQLALCHEMY_DATABASE_URI = database_url + '?sslmode=require'
+    if database_url.startswith('postgresql'):
+        # Render/Heroku требуют SSL; локальный Postgres обычно нет.
+        if 'sslmode=' not in database_url:
+            sep = '&' if '?' in database_url else '?'
+            database_url = database_url + sep + 'sslmode=require'
+    SQLALCHEMY_DATABASE_URI = database_url
 else:
-    # Локальный PostgreSQL
-    SQLALCHEMY_DATABASE_URI = 'postgresql://kildear_user:kildear_secure_password_123@localhost/kildear_db'
+    SQLALCHEMY_DATABASE_URI = 'sqlite:///' + os.path.join(instance_dir, 'kildear.db').replace('\\', '/')
+    logger.info("DATABASE_URL не задан — используется локальный SQLite: instance/kildear.db")
 
 # Настройки для загрузки файлов
 if is_render:
     UPLOAD_FOLDER = '/tmp/uploads'
 else:
-    UPLOAD_FOLDER = os.path.join('static', 'uploads')
+    UPLOAD_FOLDER = os.path.join(basedir, 'static', 'uploads')
 
 UPLOAD_SUBFOLDERS = ['images', 'videos', 'chat_images', 'custom_avatars', 'custom_covers', 'group_images',
                      'channel_images']
@@ -199,16 +274,16 @@ ALLOWED_IMAGE = {"png", "jpg", "jpeg", "gif", "webp"}
 ALLOWED_VIDEO = {"mp4", "webm", "mov", "avi", "mkv"}
 ALLOWED_AUDIO = {"mp3", "wav", "ogg", "m4a"}
 
-# OAuth Configuration
+# OAuth Configuration (секреты только из переменных окружения — в коде их быть не должно)
 GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
 GOOGLE_CLIENT_SECRET = os.environ.get('GOOGLE_CLIENT_SECRET', '')
 YANDEX_CLIENT_ID = os.environ.get('YANDEX_CLIENT_ID', '')
 YANDEX_CLIENT_SECRET = os.environ.get('YANDEX_CLIENT_SECRET', '')
-VK_CLIENT_ID = os.environ.get('VK_CLIENT_ID', '54623675')
-VK_CLIENT_SECRET = os.environ.get('VK_CLIENT_SECRET', '3410Kv2UzDqdtXZeZisJ')
+VK_CLIENT_ID = os.environ.get('VK_CLIENT_ID', '')
+VK_CLIENT_SECRET = os.environ.get('VK_CLIENT_SECRET', '')
 
 # Base URL for OAuth redirects
-BASE_URL = os.environ.get('BASE_URL', 'https://kildear.onrender.com' if is_render else 'http://localhost:5000')
+BASE_URL = os.environ.get('BASE_URL', 'https://kildear.ru' if is_render else 'http://localhost:5000')
 
 # Preset avatars for users (1-10)
 PRESET_AVATARS: Dict[int, str] = {
@@ -256,14 +331,14 @@ PRESET_CHANNEL_AVATARS: Dict[int, str] = {
 }
 
 app.config.update(
-    SECRET_KEY=os.environ.get("SECRET_KEY", secrets.token_hex(32)),
+    SECRET_KEY=_load_or_create_secret_key(),
     SQLALCHEMY_DATABASE_URI=SQLALCHEMY_DATABASE_URI,
     SQLALCHEMY_TRACK_MODIFICATIONS=False,
     SQLALCHEMY_ENGINE_OPTIONS={
         "pool_pre_ping": True,
         "pool_recycle": 300,
-    } if is_render else {},
-    MAX_CONTENT_LENGTH=int(os.environ.get("MAX_CONTENT_LENGTH", 100 * 1024 * 1024)),
+    } if is_render and SQLALCHEMY_DATABASE_URI.startswith('postgresql') else {},
+    MAX_CONTENT_LENGTH=int(os.environ.get("MAX_CONTENT_LENGTH", 2 * 1024 * 1024)),
     UPLOAD_FOLDER=UPLOAD_FOLDER,
     WTF_CSRF_TIME_LIMIT=3600,
     SESSION_COOKIE_HTTPONLY=True,
@@ -276,12 +351,31 @@ app.config.update(
     SESSION_REFRESH_EACH_REQUEST=True,
 )
 
+# ── Режим хранения ───────────────────────────────────────────────────────────
+# По умолчанию храним только текст: фото/видео/ГС/кружки отключены,
+# чтобы уложиться в лимит диска (например, 1 ГБ).
+STORAGE_MODE = os.environ.get("STORAGE_MODE", "messages").lower()
+ALLOW_MEDIA = STORAGE_MODE == "full"
+ALLOW_AVATARS = os.environ.get("ALLOW_AVATARS", "1") == "1"
+DB_QUOTA_MB = int(os.environ.get("DB_QUOTA_MB", "900"))
+MESSAGE_RETENTION_DAYS = int(os.environ.get("MESSAGE_RETENTION_DAYS", "0"))
+
+# За обратным прокси (Render, nginx) нужно доверять X-Forwarded-*,
+# иначе request.scheme/host и IP клиента будут неверными.
+if os.environ.get('TRUST_PROXY', '1' if is_render else '0') in ('1', 'true', 'yes'):
+    try:
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
+    except Exception as exc:  # pragma: no cover
+        logger.warning("ProxyFix не применён: %s", exc)
+
 db = SQLAlchemy(app)
 csrf = CSRFProtect(app)
 login_mgr = LoginManager(app)
 login_mgr.login_view = "login"
 login_mgr.login_message = "Пожалуйста, войдите для доступа к этой странице."
 login_mgr.login_message_category = "info"
+login_mgr.session_protection = "strong"
 
 # Rate limiting
 limiter = Limiter(
@@ -303,11 +397,11 @@ socketio = SocketIO(
     app,
     cors_allowed_origins="*",
     async_mode=async_mode,
-    logger=True,
-    engineio_logger=True,
+    logger=not is_production,
+    engineio_logger=False,
     ping_timeout=60,
     ping_interval=25,
-    max_http_buffer_size=10e6
+    max_http_buffer_size=int(10 * 1024 * 1024),
 )
 
 # OAuth Setup
@@ -345,10 +439,27 @@ if YANDEX_CLIENT_ID and YANDEX_CLIENT_SECRET:
 # ──────────────────────────────────────────────────────────────────────────────
 
 def escape_html(text: Any) -> str:
-    """Безопасное экранирование HTML"""
+    """Нормализует пользовательский текст ПЕРЕД сохранением в БД.
+
+    Исторически функция экранировала HTML прямо при записи. Из-за этого текст
+    попадал в шаблоны уже экранированным и отображался как «&lt;b&gt;» (двойное
+    экранирование). Современный подход: хранить сырой текст, а экранировать его
+    на выводе — Jinja делает это автоматически, JS-шаблоны используют escapeHtml().
+
+    Здесь остаётся только очистка управляющих символов, чтобы не ломать БД/JSON.
+    """
     if text is None:
         return ""
-    return escape(str(text))
+    value = str(text)
+    # Убираем управляющие символы (кроме \n, \r, \t)
+    return "".join(ch for ch in value if ch >= " " or ch in "\n\r\t")
+
+
+def html_escape(text: Any) -> str:
+    """Явное экранирование HTML — только для мест, где вывод не проходит автоэскейп."""
+    if text is None:
+        return ""
+    return str(escape(str(text)))
 
 
 def safe_path_join(base_dir: str, *paths: str) -> str:
@@ -408,9 +519,66 @@ def safe_validate_username(username: str) -> bool:
 
 
 def safe_validate_password(password: str) -> bool:
-    """Валидация пароля"""
-    if not password or len(password) < 8:
+    """Валидация пароля (8–128 символов)."""
+    if not password or len(password) < 8 or len(password) > 128:
         return False
+    return True
+
+
+def is_safe_remote_image_url(url: str) -> bool:
+    """Защита от SSRF при скачивании аватара OAuth: только https и публичные IP."""
+    import ipaddress
+    import socket
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme != 'https' or not parsed.hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, 443, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    return True
+
+
+def is_safe_webhook_url(url: str) -> bool:
+    """Проверка URL вебхука бота (защита от SSRF).
+
+    В development разрешаем localhost — чтобы можно было тестировать бота
+    на своём компьютере. В production приватные адреса запрещены.
+    """
+    import ipaddress
+    import socket
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    allow_private = os.environ.get(
+        "ALLOW_PRIVATE_WEBHOOKS", "0" if is_production else "1") == "1"
+    if allow_private:
+        return True
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
     return True
 
 
@@ -491,17 +659,19 @@ def schedule_post_expiration(post_id: int, post_type: str = 'post', follower_cou
 
 
 def cleanup_expired_posts() -> None:
-    """Очистка истекших постов"""
+    """Удаляет посты (лента, группы, каналы), у которых истёк срок жизни."""
     now = datetime.utcnow()
-    expired_posts = PostExpiration.query.filter(
-        PostExpiration.expires_at <= now,
-        PostExpiration.is_deleted == False
-    ).all()
-    for exp in expired_posts:
-        if exp.post:
-            db.session.delete(exp.post)
-        exp.is_deleted = True
+    for model, relation in ((PostExpiration, 'post'), (GroupPostExpiration, 'group_post'),
+                            (ChannelPostExpiration, 'channel_post')):
+        expired = model.query.filter(model.expires_at <= now, model.is_deleted == False).all()
+        for exp in expired:
+            exp.is_deleted = True
+            post = db.session.get(Post if relation == 'post' else
+                                  (GroupPost if relation == 'group_post' else ChannelPost), exp.post_id)
+            if post:
+                db.session.delete(post)
     db.session.commit()
+    logger.info("Очистка истёкших постов завершена")
 
 
 def save_custom_file(file: FileStorage, subfolder: str) -> Optional[str]:
@@ -537,6 +707,19 @@ def save_custom_file(file: FileStorage, subfolder: str) -> Optional[str]:
         return None
 
 
+def _looks_like_video(header: bytes) -> bool:
+    """Проверка сигнатуры видеофайла (защита от подмены расширения)."""
+    if len(header) < 12:
+        return False
+    if header[4:8] == b'ftyp':          # MP4 / MOV / M4V
+        return True
+    if header[:4] == b'\x1aE\xdf\xa3':  # WebM / MKV
+        return True
+    if header[:4] == b'RIFF' and header[8:12] == b'AVI ':
+        return True
+    return False
+
+
 def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
     """Безопасное сохранение файла (медиа для постов)"""
     if not file or not file.filename:
@@ -547,6 +730,15 @@ def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
             return None
         ext = safe_filename.rsplit('.', 1)[1].lower() if '.' in safe_filename else ''
         if not ext or ext not in ALLOWED_VIDEO:
+            return None
+        try:
+            file.seek(0)
+            header = file.read(16)
+            file.seek(0)
+        except Exception:
+            return None
+        if not _looks_like_video(header):
+            logger.warning("Отклонён файл с подозрительной сигнатурой: %s", safe_filename)
             return None
         new_filename = f"{uuid.uuid4().hex}.{ext}"
         try:
@@ -570,26 +762,30 @@ def save_file(file: FileStorage, subfolder: str) -> Optional[str]:
 # ================================================================
 
 def is_new_user(user) -> bool:
-    """Проверяет, является ли пользователь новым (менее 7 дней или мало постов)"""
+    """Премодерация только для действительно новых: < 7 дней И < 3 постов.
+
+    Раньше условие было «< 7 дней ИЛИ < 10 постов», из-за чего пользователь
+    навсегда оставался в премодерации (посты не публиковались → счётчик не рос).
+    """
     if not user:
         return False
     days_since_join = (datetime.utcnow() - user.created_at).days
-    return days_since_join < 7 or user.post_count < 10
+    return days_since_join < 7 and user.post_count < 3
 
 
 def is_spam(content: str) -> bool:
-    """Проверяет текст на спам по сохранённым паттернам"""
+    """Проверяет текст на спам по сохранённым паттернам."""
     if not content:
         return False
-    patterns = SpamPattern.query.all()
-    for p in patterns:
-        if p.is_regex:
-            import re
-            if re.search(p.pattern, content, re.IGNORECASE):
+    for p in SpamPattern.query.all():
+        try:
+            if p.is_regex:
+                if re.search(p.pattern, content, re.IGNORECASE):
+                    return True
+            elif p.pattern.lower() in content.lower():
                 return True
-        else:
-            if p.pattern.lower() in content.lower():
-                return True
+        except re.error as exc:
+            logger.warning("Некорректный spam-паттерн %r: %s", p.pattern, exc)
     return False
 
 
@@ -691,10 +887,24 @@ def ensure_upload_folders() -> None:
 
 
 def get_client_ip() -> str:
-    """Получение IP адреса клиента"""
-    if request.headers.get('X-Forwarded-For'):
-        return request.headers.get('X-Forwarded-For').split(',')[0].strip()
-    return request.remote_addr or '0.0.0.0'
+    """IP клиента с защитой от подделки заголовка X-Forwarded-For.
+
+    Заголовку доверяем только если включён TRUST_PROXY (за nginx/Render),
+    иначе любой мог бы подставить чужой IP и обойти блокировки.
+    Результат дополнительно валидируется: только цифры, hex, точки и двоеточия.
+    """
+    trust_proxy = os.environ.get("TRUST_PROXY", "1" if is_render else "0") in ("1", "true", "yes")
+    candidate = ""
+    if trust_proxy:
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            candidate = forwarded.split(",")[0].strip()
+    if not candidate:
+        candidate = request.remote_addr or "0.0.0.0"
+    candidate = candidate[:45]
+    if re.fullmatch(r"[0-9a-fA-F:.]{3,45}", candidate):
+        return candidate
+    return request.remote_addr or "0.0.0.0"
 
 
 def track_failure(ip: str) -> None:
@@ -705,6 +915,425 @@ def track_failure(ip: str) -> None:
     _fail_log[ip] = fails
     if len(fails) >= 20:
         _blocked_ips.add(ip)
+
+
+# ── Защита от подбора пароля по аккаунту ─────────────────────────────────────
+
+_login_fails: Dict[str, List[float]] = defaultdict(list)
+LOGIN_MAX_FAILS = 5
+LOGIN_LOCK_SECONDS = 15 * 60
+
+
+def login_is_locked(identifier: str) -> bool:
+    now = time.time()
+    fresh = [t for t in _login_fails[identifier.lower()] if now - t < LOGIN_LOCK_SECONDS]
+    _login_fails[identifier.lower()] = fresh
+    return len(fresh) >= LOGIN_MAX_FAILS
+
+
+def login_register_fail(identifier: str) -> None:
+    _login_fails[identifier.lower()].append(time.time())
+
+
+def login_clear_fails(identifier: str) -> None:
+    _login_fails.pop(identifier.lower(), None)
+
+
+# ── TOTP (двухфакторная аутентификация) ──────────────────────────────────────
+
+def generate_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _totp_code(secret: str, counter: int, digits: int = 6) -> str:
+    padded = secret + "=" * ((8 - len(secret) % 8) % 8)
+    key = base64.b32decode(padded, casefold=True)
+    digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    value = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return str(value % (10 ** digits)).zfill(digits)
+
+
+def verify_totp(secret: str, code: str, window: int = 1) -> bool:
+    if not secret or not code:
+        return False
+    code = re.sub(r"\s+", "", str(code))
+    if not code.isdigit():
+        return False
+    counter = int(time.time()) // 30
+    for delta in range(-window, window + 1):
+        if hmac.compare_digest(_totp_code(secret, counter + delta), code):
+            return True
+    return False
+
+
+def totp_uri(secret: str, username: str) -> str:
+    from urllib.parse import quote
+    label = quote(f"Kildear:{username}")
+    return (f"otpauth://totp/{label}?secret={secret}&issuer=Kildear"
+            f"&algorithm=SHA1&digits=6&period=30")
+
+
+# ── Журнал действий ──────────────────────────────────────────────────────────
+
+def audit(action: str, target_type: str = "", target_id: Optional[int] = None,
+          details: str = "") -> None:
+    """Пишет действие в журнал аудита (не ломая основной сценарий)."""
+    try:
+        actor_id = current_user.id if current_user.is_authenticated else None
+        db.session.add(AuditLog(
+            actor_id=actor_id, action=action, target_type=target_type,
+            target_id=target_id, details=str(details)[:500],
+            ip_address=(request.remote_addr or "")[:45],
+            user_agent=(request.headers.get("User-Agent", "") or "")[:200],
+        ))
+        db.session.commit()
+    except Exception as exc:  # pragma: no cover
+        db.session.rollback()
+        logger.warning("audit failed: %s", exc)
+
+
+def get_setting(key: str, default: str = "") -> str:
+    row = db.session.get(SiteSetting, key)
+    return row.value if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    row = db.session.get(SiteSetting, key)
+    if row:
+        row.value = str(value)
+    else:
+        db.session.add(SiteSetting(key=key, value=str(value)))
+    db.session.commit()
+    _flags_cache["ts"] = 0
+
+
+_flags_cache = {"ts": 0, "maintenance": False, "registration_open": True, "invite_only": False}
+
+
+def site_flags() -> dict:
+    now = time.time()
+    if now - _flags_cache["ts"] > 30:
+        try:
+            _flags_cache["maintenance"] = get_setting("maintenance_mode", "0") == "1"
+            _flags_cache["registration_open"] = get_setting("registration_open", "1") == "1"
+            _flags_cache["invite_only"] = get_setting("invite_only", "0") == "1"
+            _flags_cache["ts"] = now
+        except Exception:
+            db.session.rollback()
+    return _flags_cache
+
+
+# ── Хранилище и квоты ────────────────────────────────────────────────────────
+
+_storage_cache = {"ts": 0, "db_bytes": 0, "uploads_bytes": 0}
+
+
+def db_storage_bytes(force: bool = False) -> int:
+    """Размер базы данных в байтах (SQLite — файл, PostgreSQL — pg_database_size)."""
+    now = time.time()
+    if not force and now - _storage_cache["ts"] < 60:
+        return _storage_cache["db_bytes"]
+    size = 0
+    try:
+        if SQLALCHEMY_DATABASE_URI.startswith("sqlite"):
+            path = SQLALCHEMY_DATABASE_URI.replace("sqlite:///", "")
+            if os.path.exists(path):
+                size = os.path.getsize(path)
+        else:
+            result = db.session.execute(text("SELECT pg_database_size(current_database())"))
+            size = int(result.scalar() or 0)
+    except Exception:
+        db.session.rollback()
+    _storage_cache["db_bytes"] = size
+    _storage_cache["ts"] = now
+    return size
+
+
+def uploads_storage_bytes() -> int:
+    total = 0
+    for dirpath, _dirs, files in os.walk(app.config["UPLOAD_FOLDER"]):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, name))
+            except OSError:
+                pass
+    _storage_cache["uploads_bytes"] = total
+    return total
+
+
+def storage_over_quota() -> bool:
+    return db_storage_bytes() > DB_QUOTA_MB * 1024 * 1024
+
+
+def media_disabled_response():
+    """Единый ответ для отключённой загрузки медиа (режим «только сообщения»)."""
+    if ALLOW_MEDIA:
+        return None
+    message = ("Загрузка фото, видео и голосовых отключена: хранилище рассчитано "
+               "только на сообщения.")
+    if request.path.startswith("/api/") or request.is_json:
+        return jsonify({"error": message}), 403
+    flash(message, "info")
+    return redirect(request.referrer or url_for("index"))
+
+
+# ── Обслуживание хранилища ───────────────────────────────────────────────────
+
+def ensure_indexes() -> None:
+    """Индексы под частые запросы: ускоряют ленту, чаты и уведомления."""
+    statements = [
+        "CREATE INDEX IF NOT EXISTS ix_message_pair ON message (sender_id, receiver_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_message_receiver_read ON message (receiver_id, is_read, is_deleted)",
+        "CREATE INDEX IF NOT EXISTS ix_notification_user_read ON notification (user_id, is_read)",
+        "CREATE INDEX IF NOT EXISTS ix_post_user_created ON post (user_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_post_created ON post (created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_comment_post ON comment (post_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_login_user_time ON login_history (user_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_log (created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_follows_followed ON follows (followed_id)",
+        "CREATE INDEX IF NOT EXISTS ix_poll_vote_poll ON poll_vote (poll_id, user_id)",
+    ]
+    for statement in statements:
+        try:
+            db.session.execute(text(statement))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+
+
+def cleanup_old_data() -> None:
+    """Удаляет технический мусор, чтобы БД не разрасталась."""
+    now = datetime.utcnow()
+    try:
+        # Уведомления старше 30 дней
+        Notification.query.filter(Notification.created_at < now - timedelta(days=30)).delete(
+            synchronize_session=False)
+        # История входов старше 90 дней
+        LoginHistory.query.filter(LoginHistory.created_at < now - timedelta(days=90)).delete(
+            synchronize_session=False)
+        # Доставленные апдейты ботов старше 7 дней
+        BotUpdate.query.filter(BotUpdate.is_delivered == True,
+                               BotUpdate.created_at < now - timedelta(days=7)).delete(
+            synchronize_session=False)
+        # Старые звонки
+        Call.query.filter(Call.started_at < now - timedelta(days=90)).delete(
+            synchronize_session=False)
+        # Физически удаляем давно удалённые сообщения
+        old_deleted = Message.query.filter(Message.is_deleted == True,
+                                           Message.created_at < now - timedelta(days=30)).all()
+        for msg in old_deleted:
+            MessageReaction.query.filter_by(message_id=msg.id).delete()
+            db.session.delete(msg)
+        # Политика хранения переписки (если задана)
+        if MESSAGE_RETENTION_DAYS > 0:
+            cutoff = now - timedelta(days=MESSAGE_RETENTION_DAYS)
+            Message.query.filter(Message.created_at < cutoff).delete(synchronize_session=False)
+        db.session.commit()
+        logger.info("Очистка старых данных завершена")
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning("cleanup_old_data: %s", exc)
+
+
+def purge_media_storage() -> dict:
+    """Удаляет все медиа: файлы, вложения сообщений, голосовые, картинки постов."""
+    removed_files = 0
+    keep_dirs = ("custom_avatars", "custom_covers") if ALLOW_AVATARS else ()
+    try:
+        upload_root = app.config["UPLOAD_FOLDER"]
+        for dirpath, dirs, files in os.walk(upload_root):
+            rel = os.path.relpath(dirpath, upload_root)
+            if keep_dirs and rel.split(os.sep)[0] in keep_dirs:
+                continue
+            for name in files:
+                try:
+                    os.remove(os.path.join(dirpath, name))
+                    removed_files += 1
+                except OSError:
+                    pass
+        VoiceMessage.query.delete(synchronize_session=False)
+        for model in (Post, GroupPost, ChannelPost):
+            model.query.filter(model.media_url.isnot(None), model.media_url != "").update(
+                {"media_url": "", "media_type": "text"}, synchronize_session=False)
+        Message.query.filter(Message.media_url.isnot(None), Message.media_url != "").update(
+            {"media_url": ""}, synchronize_session=False)
+        if not ALLOW_AVATARS:
+            User.query.filter(User.custom_avatar.isnot(None)).update(
+                {"custom_avatar": None}, synchronize_session=False)
+            User.query.filter(User.custom_cover.isnot(None)).update(
+                {"custom_cover": None}, synchronize_session=False)
+        db.session.commit()
+        _storage_cache["ts"] = 0
+        logger.info("Медиа очищено, удалено файлов: %s", removed_files)
+    except Exception as exc:
+        db.session.rollback()
+        logger.error("purge_media_storage: %s", exc)
+    return {"files": removed_files}
+
+
+def clear_missing_media_refs() -> int:
+    """Сбрасывает ссылки на файлы, которых уже нет на диске (битые картинки)."""
+    cleared = 0
+    upload_root = app.config["UPLOAD_FOLDER"]
+
+    def missing(url: str) -> bool:
+        if not url or not isinstance(url, str):
+            return False
+        if not url.startswith("/static/uploads/"):
+            return False
+        rel = url.replace("/static/uploads/", "").replace("/uploads/", "")
+        return not os.path.exists(os.path.join(upload_root, rel.replace("/", os.sep)))
+
+    try:
+        for post in Post.query.filter(Post.media_url != "").all():
+            if missing(post.media_url):
+                post.media_url = ""
+                post.media_type = "text"
+                cleared += 1
+        for msg in Message.query.filter(Message.media_url != "").all():
+            if missing(msg.media_url):
+                msg.media_url = ""
+                cleared += 1
+        for user in User.query.filter(
+                or_(User.custom_avatar.isnot(None), User.custom_cover.isnot(None))).all():
+            if user.custom_avatar and missing(user.custom_avatar):
+                user.custom_avatar = None
+                cleared += 1
+            if user.custom_cover and missing(user.custom_cover):
+                user.custom_cover = None
+                cleared += 1
+        db.session.commit()
+        if cleared:
+            logger.info("Очищено битых ссылок на медиа: %s", cleared)
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning("clear_missing_media_refs: %s", exc)
+    return cleared
+
+
+def vacuum_database() -> None:
+    """Сжимает файл SQLite после массовых удалений."""
+    if not SQLALCHEMY_DATABASE_URI.startswith("sqlite"):
+        return
+    try:
+        db.session.commit()
+        db.session.execute(text("VACUUM"))
+        db.session.commit()
+        _storage_cache["ts"] = 0
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning("VACUUM: %s", exc)
+
+
+# ── Платформа ботов ──────────────────────────────────────────────────────────
+
+def _hash_bot_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def generate_bot_token() -> str:
+    return "kd_" + secrets.token_urlsafe(32)
+
+
+def bot_commands_list(bot) -> list:
+    try:
+        data = json.loads(bot.bot_commands or "[]")
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def bot_help_text(bot) -> str:
+    """Приветствие + список команд. Базовая команда только /start.
+
+    Остальные команды обрабатывает сервер владельца бота — здесь они лишь
+    перечисляются для справки.
+    """
+    lines = [bot.bot_welcome or f"Привет! Я {bot.display_name or bot.username}."]
+    lines.append("")
+    lines.append("Базовые команды:")
+    lines.append("/start — запуск бота")
+    commands = [c for c in bot_commands_list(bot)
+                if str(c.get("command", "")).strip().lstrip("/") != "start"]
+    if commands:
+        lines.append("")
+        lines.append("Команды этого бота:")
+        for item in commands:
+            cmd = str(item.get("command", "")).strip().lstrip("/")
+            desc = str(item.get("description", "")).strip()
+            if cmd:
+                lines.append(f"/{cmd} — {desc}")
+    return "\n".join(lines)
+
+
+def bot_public(bot) -> dict:
+    return {
+        "id": bot.id, "username": bot.username,
+        "display_name": bot.display_name or bot.username,
+        "bio": bot.bio or "", "avatar": bot.avatar_url,
+        "is_bot": True, "is_verified": bot.is_verified,
+        "owner": bot.bot_owner_id,
+        "commands": bot_commands_list(bot),
+        "webhook": bool(bot.bot_webhook_url),
+    }
+
+
+def bot_deliver_update(bot, update: dict) -> None:
+    """Сохраняет апдейт и доставляет его на вебхук (если задан)."""
+    payload = json.dumps(update, ensure_ascii=False)
+    row = BotUpdate(bot_id=bot.id, payload=payload)
+    db.session.add(row)
+    db.session.commit()
+
+    url = (bot.bot_webhook_url or "").strip()
+    if not url or not url.startswith(("http://", "https://")):
+        return
+
+    def _send():
+        with app.app_context():
+            try:
+                body = json.dumps({"update": update}, ensure_ascii=False).encode("utf-8")
+                headers = {"Content-Type": "application/json",
+                           "X-Kildear-Bot": bot.username}
+                if bot.bot_webhook_secret:
+                    signature = hmac.new(bot.bot_webhook_secret.encode(),
+                                         body, hashlib.sha256).hexdigest()
+                    headers["X-Kildear-Signature"] = signature
+                response = requests.post(url, data=body, headers=headers, timeout=10)
+                if 200 <= response.status_code < 300:
+                    db.session.query(BotUpdate).filter_by(id=row.id).update({"is_delivered": True})
+                    db.session.commit()
+                else:
+                    logger.warning("Bot webhook %s ответил %s", bot.username, response.status_code)
+            except Exception as exc:
+                logger.warning("Bot webhook %s ошибка: %s", bot.username, exc)
+
+    threading.Thread(target=_send, daemon=True).start()
+
+
+def bot_auth_bot():
+    """Возвращает бота по заголовку Authorization: Bearer <token>."""
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return None
+    token = header[7:].strip()
+    if not token:
+        return None
+    token_hash = _hash_bot_token(token)
+    return User.query.filter_by(is_bot=True, bot_token_hash=token_hash).first()
+
+
+def bot_reply(bot, user, text: str) -> "Message":
+    msg = Message(sender_id=bot.id, receiver_id=user.id, content=text[:4000])
+    db.session.add(msg)
+    db.session.commit()
+    socketio.emit("new_message", {
+        "id": msg.id, "sender_id": bot.id, "sender_username": bot.username,
+        "sender_avatar": bot.avatar_url, "content": msg.content,
+        "created_at": msg.created_at.isoformat(), "time": msg.created_at.strftime("%H:%M"),
+    }, room="_".join(sorted([str(user.id), str(bot.id)])))
+    return msg
 
 
 def notification_link(notif) -> str:
@@ -780,16 +1409,24 @@ def create_user_from_oauth(email: str, username: str, display_name: str, avatar_
         bio="",
         preset_avatar=1,
         is_verified=False,
-        is_banned=False
+        is_banned=False,
+        email_verified=True,
     )
     new_user.set_password(secrets.token_urlsafe(16))
     db.session.add(new_user)
     db.session.flush()
-    if avatar_url:
+    if avatar_url and is_safe_remote_image_url(avatar_url):
         try:
-            response = requests.get(avatar_url, timeout=10)
+            response = requests.get(avatar_url, timeout=10, stream=True)
             if response.status_code == 200:
-                img = Image.open(BytesIO(response.content))
+                content = b""
+                for chunk in response.iter_content(64 * 1024):
+                    content += chunk
+                    if len(content) > 5 * 1024 * 1024:
+                        raise ValueError("avatar too large")
+                img = Image.open(BytesIO(content))
+                img.verify()
+                img = Image.open(BytesIO(content))
                 img = img.resize((200, 200), Image.Resampling.LANCZOS)
                 avatar_filename = f"oauth_{new_user.id}_{uuid.uuid4().hex}.png"
                 avatar_dir = os.path.join(app.config['UPLOAD_FOLDER'], 'custom_avatars')
@@ -889,11 +1526,52 @@ class User(UserMixin, db.Model):
     is_banned = db.Column(db.Boolean, default=False)
     is_admin = db.Column(db.Boolean, default=False)
     is_moderator = db.Column(db.Boolean, default=False)
+    is_curator = db.Column(db.Boolean, default=False)
+    is_developer = db.Column(db.Boolean, default=False)
+
+    # ── Kildear PRO: роли, состояния аккаунта, безопасность ───────────────
+    is_creator = db.Column(db.Boolean, default=False)          # Создатель (высшая роль)
+    is_frozen = db.Column(db.Boolean, default=False)            # Заморозка (только чтение)
+    frozen_reason = db.Column(db.String(300), default="")
+    frozen_at = db.Column(db.DateTime, nullable=True)
+    frozen_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    is_restricted = db.Column(db.Boolean, default=False)        # Ограничение публикаций
+    restrict_reason = db.Column(db.String(300), default="")
+    is_shadow_banned = db.Column(db.Boolean, default=False)     # Скрыт из ленты
+    must_change_password = db.Column(db.Boolean, default=False)
+    password_changed_at = db.Column(db.DateTime, nullable=True)
+    session_epoch = db.Column(db.Integer, default=1)            # Сброс всех сессий
+    trust_score = db.Column(db.Integer, default=50)
+    deletion_requested_at = db.Column(db.DateTime, nullable=True)
+    is_deleted = db.Column(db.Boolean, default=False)
+    accepted_terms_version = db.Column(db.String(20), default="")
+    accepted_privacy_version = db.Column(db.String(20), default="")
+    email_verified = db.Column(db.Boolean, default=False)      # подтверждён ли e-mail
+    email_verified_at = db.Column(db.DateTime, nullable=True)
+    registration_ip = db.Column(db.String(45), nullable=True, index=True)
+    last_security_review = db.Column(db.DateTime, nullable=True)
+
+    # ── Боты: расширенные настройки ───────────────────────────────────────
+    bot_category = db.Column(db.String(40), default="other")
+    bot_verified = db.Column(db.Boolean, default=False)
+    bot_rate_limit = db.Column(db.Integer, default=60)
+    bot_short_description = db.Column(db.String(120), default="")
+
+    # ── Боты ──────────────────────────────────────────────────────────────
+    is_bot = db.Column(db.Boolean, default=False)
+    bot_owner_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    bot_token_hash = db.Column(db.String(64), nullable=True)
+    bot_webhook_url = db.Column(db.String(300), default="")
+    bot_webhook_secret = db.Column(db.String(64), default="")
+    bot_commands = db.Column(db.Text, default="[]")
+    bot_welcome = db.Column(db.Text, default="")
+    bot_enabled = db.Column(db.Boolean, default=True)
     is_online = db.Column(db.Boolean, default=False)
     last_seen = db.Column(db.DateTime, default=datetime.utcnow)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     two_factor_enabled = db.Column(db.Boolean, default=False)
     two_factor_secret = db.Column(db.String(32), nullable=True)
+    pinned_post_id = db.Column(db.Integer, nullable=True)
 
     # ================================================================
     # ДОБАВЛЕНО: ПОЛЯ ДЛЯ ШИФРОВАНИЯ
@@ -1124,7 +1802,6 @@ class PostExpiration(db.Model):
     post_id = db.Column(db.Integer, db.ForeignKey("post.id"), nullable=False)
     expires_at = db.Column(db.DateTime, nullable=False)
     is_deleted = db.Column(db.Boolean, default=False)
-    post = db.relationship("Post")
 
 
 class GroupPostExpiration(db.Model):
@@ -1133,7 +1810,6 @@ class GroupPostExpiration(db.Model):
     post_id = db.Column(db.Integer, db.ForeignKey("group_post.id"), nullable=False)
     expires_at = db.Column(db.DateTime, nullable=False)
     is_deleted = db.Column(db.Boolean, default=False)
-    post = db.relationship("GroupPost")
 
 
 class ChannelPostExpiration(db.Model):
@@ -1142,7 +1818,6 @@ class ChannelPostExpiration(db.Model):
     post_id = db.Column(db.Integer, db.ForeignKey("channel_post.id"), nullable=False)
     expires_at = db.Column(db.DateTime, nullable=False)
     is_deleted = db.Column(db.Boolean, default=False)
-    post = db.relationship("ChannelPost")
 
 
 class UserSettings(db.Model):
@@ -1169,6 +1844,8 @@ class UserSettings(db.Model):
     allow_voice_messages_from = db.Column(db.String(20), default="everyone")
     show_profile_photo = db.Column(db.Boolean, default=True)
     show_bio = db.Column(db.Boolean, default=True)
+    show_followers = db.Column(db.Boolean, default=True)
+    show_following = db.Column(db.Boolean, default=True)
     chat_background = db.Column(db.String(200), default="")
     bubble_color_own = db.Column(db.String(7), default="#6c63ff")
     bubble_color_other = db.Column(db.String(7), default="#e4e6eb")
@@ -1272,9 +1949,13 @@ class Post(db.Model):
     thumbnail = db.Column(db.String(300), default="")
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     views = db.Column(db.Integer, default=0)
+    is_edited = db.Column(db.Boolean, default=False)
+    repost_of_id = db.Column(db.Integer, db.ForeignKey("post.id"), nullable=True)
+    repost_of = db.relationship("Post", remote_side=[id], backref=db.backref("reposts", lazy="dynamic"))
     liked_by = db.relationship("User", secondary=post_likes, backref="liked_posts", lazy="dynamic")
     comments = db.relationship("Comment", backref="post", lazy="dynamic", cascade="all,delete")
-    expiration = db.relationship("PostExpiration", backref="post_rel", uselist=False, cascade="all,delete")
+    expiration = db.relationship("PostExpiration", backref=db.backref("post_rel", uselist=False, overlaps="post"),
+                                 uselist=False, cascade="all,delete", overlaps="post_rel")
 
     @property
     def like_count(self) -> int:
@@ -1310,6 +1991,11 @@ class Message(db.Model):
     is_edited = db.Column(db.Boolean, default=False)
     edit_count = db.Column(db.Integer, default=0)
     reply_to_id = db.Column(db.Integer, db.ForeignKey("message.id"), nullable=True)
+    is_pinned = db.Column(db.Boolean, default=False, index=True)
+    pinned_at = db.Column(db.DateTime, nullable=True)
+    location_name = db.Column(db.String(120), default="")
+    latitude = db.Column(db.Float, nullable=True)
+    longitude = db.Column(db.Float, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -1325,6 +2011,28 @@ class Message(db.Model):
 
     sender = db.relationship("User", foreign_keys=[sender_id], back_populates="sent_messages")
     receiver = db.relationship("User", foreign_keys=[receiver_id], back_populates="received_messages")
+
+
+class MessageReaction(db.Model):
+    __tablename__ = 'message_reaction'
+    id = db.Column(db.Integer, primary_key=True)
+    message_id = db.Column(db.Integer, db.ForeignKey("message.id"), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    reaction = db.Column(db.String(10), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('message_id', 'user_id', 'reaction', name='uq_message_reaction'),)
+    user = db.relationship("User", foreign_keys=[user_id])
+
+
+class SavedMessage(db.Model):
+    """Сообщение, сохранённое пользователем в «Избранное»."""
+    __tablename__ = 'saved_message'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    message_id = db.Column(db.Integer, db.ForeignKey("message.id"), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('user_id', 'message_id', name='uq_saved_message'),)
+    message = db.relationship("Message", backref=db.backref("saved_by", lazy="dynamic"))
 
 
 class Group(db.Model):
@@ -1368,7 +2076,8 @@ class GroupPost(db.Model):
     media_type = db.Column(db.String(20), default="text")
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     author = db.relationship("User")
-    expiration = db.relationship("GroupPostExpiration", backref="post_rel", uselist=False, cascade="all,delete")
+    expiration = db.relationship("GroupPostExpiration", backref=db.backref("post_rel", uselist=False, overlaps="post"),
+                                 uselist=False, cascade="all,delete", overlaps="post_rel")
 
 
 class Channel(db.Model):
@@ -1411,7 +2120,8 @@ class ChannelPost(db.Model):
     media_type = db.Column(db.String(20), default="text")
     views = db.Column(db.Integer, default=0)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    expiration = db.relationship("ChannelPostExpiration", backref="post_rel", uselist=False, cascade="all,delete")
+    expiration = db.relationship("ChannelPostExpiration", backref=db.backref("post_rel", uselist=False, overlaps="post"),
+                                 uselist=False, cascade="all,delete", overlaps="post_rel")
 
 
 class Notification(db.Model):
@@ -1436,6 +2146,15 @@ class UserAchievement(db.Model):
     achievement_type = db.Column(db.String(50), nullable=False)
     achieved_at = db.Column(db.DateTime, default=datetime.utcnow)
     user = db.relationship("User", backref="achievements")
+
+    # Удобные алиасы: шаблоны обращаются к ach.type / ach.earned_at
+    @property
+    def type(self) -> str:
+        return self.achievement_type
+
+    @property
+    def earned_at(self) -> datetime:
+        return self.achieved_at
 
 
 # ================================================================
@@ -1496,9 +2215,137 @@ class PendingComment(db.Model):
     moderator = db.relationship('User', foreign_keys=[moderated_by])
 
 
-# ================================================================
-# КОНЕЦ_ДОБАВЛЕНО_НОВЫЕ_МОДЕЛИ
-# ================================================================
+class AuditLog(db.Model):
+    """Журнал действий администрации и службы безопасности."""
+    __tablename__ = 'audit_log'
+    id = db.Column(db.Integer, primary_key=True)
+    actor_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    action = db.Column(db.String(60), nullable=False)
+    target_type = db.Column(db.String(30), default="")
+    target_id = db.Column(db.Integer, nullable=True)
+    details = db.Column(db.String(500), default="")
+    ip_address = db.Column(db.String(45), default="")
+    user_agent = db.Column(db.String(200), default="")
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+    actor = db.relationship("User", foreign_keys=[actor_id])
+
+
+class SiteSetting(db.Model):
+    """Простые настройки сайта (режим обслуживания, регистрация и т.п.)."""
+    __tablename__ = 'site_setting'
+    key = db.Column(db.String(50), primary_key=True)
+    value = db.Column(db.Text, default="")
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class Bookmark(db.Model):
+    __tablename__ = 'bookmark'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    post_id = db.Column(db.Integer, db.ForeignKey("post.id"), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('user_id', 'post_id', name='uq_bookmark'),)
+    post = db.relationship("Post", backref=db.backref("bookmarks", lazy="dynamic"))
+
+
+class PostFeedback(db.Model):
+    """Обратная связь по посту: «Не интересно» и обучение ленты."""
+    __tablename__ = 'post_feedback'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    post_id = db.Column(db.Integer, db.ForeignKey("post.id"), nullable=False, index=True)
+    action = db.Column(db.String(20), default="not_interested")
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('user_id', 'post_id', name='uq_post_feedback'),)
+
+
+class FeedPreference(db.Model):
+    """Выученные предпочтения ленты: автор или хэштег с весом."""
+    __tablename__ = 'feed_preference'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    kind = db.Column(db.String(20), nullable=False)
+    value = db.Column(db.String(120), nullable=False)
+    weight = db.Column(db.Integer, default=0)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('user_id', 'kind', 'value', name='uq_feed_preference'),)
+
+
+class BotUpdate(db.Model):
+    """Очередь апдейтов для ботов (если вебхук не настроен)."""
+    __tablename__ = 'bot_update'
+    id = db.Column(db.Integer, primary_key=True)
+    bot_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    payload = db.Column(db.Text, nullable=False)
+    is_delivered = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+
+
+class Poll(db.Model):
+    __tablename__ = 'poll'
+    id = db.Column(db.Integer, primary_key=True)
+    post_id = db.Column(db.Integer, db.ForeignKey("post.id"), nullable=False, unique=True, index=True)
+    question = db.Column(db.String(300), nullable=False)
+    is_multiple = db.Column(db.Boolean, default=False)
+    ends_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    options = db.relationship("PollOption", backref="poll", lazy="dynamic",
+                              cascade="all, delete-orphan")
+    post = db.relationship("Post", backref=db.backref("poll", uselist=False))
+
+    @property
+    def total_votes(self) -> int:
+        return PollVote.query.filter_by(poll_id=self.id).count()
+
+    def voted_option_ids(self, user) -> list:
+        if not user or not getattr(user, "is_authenticated", False):
+            return []
+        return [v.option_id for v in PollVote.query.filter_by(poll_id=self.id, user_id=user.id).all()]
+
+    def is_closed(self) -> bool:
+        return bool(self.ends_at and self.ends_at < datetime.utcnow())
+
+
+class PollOption(db.Model):
+    __tablename__ = 'poll_option'
+    id = db.Column(db.Integer, primary_key=True)
+    poll_id = db.Column(db.Integer, db.ForeignKey("poll.id"), nullable=False, index=True)
+    text = db.Column(db.String(200), nullable=False)
+    votes = db.relationship("PollVote", backref="option", lazy="dynamic",
+                            cascade="all, delete-orphan")
+
+    @property
+    def votes_count(self) -> int:
+        return self.votes.count()
+
+
+class PollVote(db.Model):
+    __tablename__ = 'poll_vote'
+    id = db.Column(db.Integer, primary_key=True)
+    poll_id = db.Column(db.Integer, db.ForeignKey("poll.id"), nullable=False, index=True)
+    option_id = db.Column(db.Integer, db.ForeignKey("poll_option.id"), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('option_id', 'user_id', name='uq_poll_vote'),)
+
+
+class PostReaction(db.Model):
+    __tablename__ = 'post_reaction'
+    id = db.Column(db.Integer, primary_key=True)
+    post_id = db.Column(db.Integer, db.ForeignKey("post.id"), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    reaction = db.Column(db.String(10), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('post_id', 'user_id', name='uq_post_reaction'),)
+
+
+class CommentLike(db.Model):
+    __tablename__ = 'comment_like'
+    id = db.Column(db.Integer, primary_key=True)
+    comment_id = db.Column(db.Integer, db.ForeignKey("comment.id"), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('comment_id', 'user_id', name='uq_comment_like'),)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1565,7 +2412,7 @@ def inject_globals():
             receiver_id=current_user.id, is_read=False, is_deleted=False).count()
         notif_count = Notification.query.filter_by(
             user_id=current_user.id, is_read=False).count()
-        if current_user.is_admin:
+        if current_user.is_admin or current_user.is_developer or current_user.is_curator or current_user.is_moderator:
             stats['total_reports'] = Report.query.filter_by(status='pending').count()
             stats['pending_verification'] = VerificationRequest.query.filter_by(status='pending').count()
             stats['pending_admin_apps'] = AdminApplication.query.filter_by(status='pending').count()
@@ -1584,7 +2431,15 @@ def inject_globals():
         preset_avatars=PRESET_AVATARS,
         preset_covers=PRESET_COVERS,
         preset_group_avatars=PRESET_GROUP_AVATARS,
-        preset_channel_avatars=PRESET_CHANNEL_AVATARS
+        preset_channel_avatars=PRESET_CHANNEL_AVATARS,
+        bot_commands_count=lambda bot: len(bot_commands_list(bot)),
+        allow_media=ALLOW_MEDIA,
+        allow_avatars=ALLOW_AVATARS,
+        db_quota_mb=DB_QUOTA_MB,
+        comment_likes_count=lambda comment: CommentLike.query.filter_by(comment_id=comment.id).count(),
+        comment_liked=lambda comment, user: bool(
+            user.is_authenticated and CommentLike.query.filter_by(
+                comment_id=comment.id, user_id=user.id).first()),
     )
 
 
@@ -1623,23 +2478,107 @@ def ddos_shield():
         abort(413)
 
 
+@app.before_request
+def enforce_account_state():
+    """Блокирует забаненных пользователей и поддерживает online/last_seen."""
+    if not current_user.is_authenticated:
+        return None
+    if current_user.is_banned:
+        logout_user()
+        flash("Ваш аккаунт заблокирован. Обратитесь к администрации.", "error")
+        return redirect(url_for("login"))
+    now = datetime.utcnow()
+    last_ping = session.get("_last_activity_ts")
+    if not last_ping or now.timestamp() - last_ping > 60:
+        current_user.last_seen = now
+        current_user.is_online = True
+        session["_last_activity_ts"] = now.timestamp()
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+    return None
+
+
+@app.before_request
+def maintenance_gate():
+    """Режим обслуживания: сайт закрыт, кроме входа и панелей персонала."""
+    if request.endpoint in ('static', 'healthz', 'login', 'login_2fa', 'maintenance'):
+        return None
+    if not site_flags().get("maintenance"):
+        return None
+    if current_user.is_authenticated and (current_user.is_admin or current_user.is_developer):
+        return None
+    return render_template("maintenance.html"), 503
+
+
+@app.before_request
+def storage_quota_gate():
+    """Не даём заполнить диск: при превышении квоты блокируем записи."""
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    if request.endpoint in ("static", "login", "logout", "register", "login_2fa",
+                            "healthz", "maintenance"):
+        return None
+    if request.path.startswith("/admin/storage"):
+        return None
+    if not storage_over_quota():
+        return None
+    message = (f"Хранилище заполнено (лимит {DB_QUOTA_MB} МБ). "
+               "Новые записи временно недоступны — освободите место в админке.")
+    if request.path.startswith("/api/") or request.is_json:
+        return jsonify({"error": message}), 507
+    flash(message, "error")
+    return redirect(request.referrer or url_for("index"))
+
+
+@app.before_request
+def block_scanners():
+    """Быстро отсекаем типовые сканеры и path traversal."""
+    path = request.path.lower()
+    if ".." in path or "\x00" in path:
+        abort(404)
+    suspicious = (
+        "/.env", "/.git", "/wp-admin", "/wp-login", "/xmlrpc.php", "/phpmyadmin",
+        "/vendor/", "/config.", "/backup", "/.aws", "/.ssh", "/admin.php",
+        "/cgi-bin", "/shell", "/eval", "/actuator",
+    )
+    if path.startswith(suspicious):
+        abort(404)
+    return None
+
+
 @app.after_request
 def security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.path.startswith("/reset-password/"):
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+    else:
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if response.mimetype == "text/html":
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Permissions-Policy"] = (
+        "camera=(self), microphone=(self), geolocation=(), payment=()")
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
     csp = [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' https://cdn.socket.io https://cdnjs.cloudflare.com https://unpkg.com https://accounts.google.com https://oauth.vk.com https://login.yandex.ru https://cdnjs.cloudflare.com/ajax/libs/forge/1.3.1/forge.min.js",
-        "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
-        "font-src 'self' https://cdnjs.cloudflare.com",
+        "script-src 'self' 'unsafe-inline' https://cdn.socket.io https://cdnjs.cloudflare.com https://unpkg.com https://accounts.google.com https://oauth.vk.com https://login.yandex.ru",
+        "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com",
+        "font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
         "media-src 'self' blob:",
         "connect-src 'self' wss: ws:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
         "frame-ancestors 'none'",
-        "frame-src https://oauth.vk.com https://accounts.google.com https://login.yandex.ru"
+        "frame-src https://oauth.vk.com https://accounts.google.com https://login.yandex.ru",
     ]
     response.headers["Content-Security-Policy"] = '; '.join(csp)
     return response
@@ -1652,7 +2591,7 @@ def security_headers(response):
 def admin_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        if not current_user.is_authenticated or not current_user.is_admin:
+        if not current_user.is_authenticated or not (current_user.is_admin or current_user.is_developer):
             abort(403)
         return f(*args, **kwargs)
 
@@ -1668,7 +2607,31 @@ def moderator_required(f):
     def decorated_function(*args, **kwargs):
         if not current_user.is_authenticated:
             abort(401)
-        if not (current_user.is_moderator or current_user.is_admin):
+        if not (current_user.is_moderator or current_user.is_curator
+                or current_user.is_admin or current_user.is_developer):
+            abort(403)
+        return f(*args, **kwargs)
+
+    return decorated_function
+
+
+def staff_required(f):
+    """Администратор или разработчик."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not current_user.is_authenticated:
+            abort(401)
+        if not (current_user.is_admin or current_user.is_developer):
+            abort(403)
+        return f(*args, **kwargs)
+
+    return decorated_function
+
+
+def developer_required(f):
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not current_user.is_authenticated or not current_user.is_developer:
             abort(403)
         return f(*args, **kwargs)
 
@@ -1964,7 +2927,7 @@ def scan_qr_page():
 @app.route("/qr/search", methods=["POST"])
 @login_required
 def search_by_qr():
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     if not data:
         return jsonify({"error": "No data provided"}), 400
     qr_data = data.get("qr_data", "").strip()
@@ -2041,6 +3004,37 @@ def generate_user_qrcode(user_id):
         return jsonify({"success": False, "error": "Failed to generate QR code"}), 500
 
 
+@app.route("/qr/generate", methods=["GET", "POST"])
+@login_required
+def generate_my_qrcode():
+    """QR-код текущего пользователя (используется в настройках и профиле)."""
+    return _build_qr_response(current_user)
+
+
+def _build_qr_response(user):
+    base_url = f"{request.scheme}://{request.host}"
+    profile_url = f"{base_url}/u/{user.username}"
+    qr_data = f"kildear://user/{user.username}\n{profile_url}"
+    try:
+        qr = qrcode.QRCode(version=1, error_correction=qrcode.constants.ERROR_CORRECT_L, box_size=10, border=4)
+        qr.add_data(qr_data)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        buffered = BytesIO()
+        img.save(buffered, format="PNG")
+        img_base64 = base64.b64encode(buffered.getvalue()).decode()
+        return jsonify({
+            "success": True,
+            "qr_code": f"data:image/png;base64,{img_base64}",
+            "data": qr_data,
+            "username": user.username,
+            "display_name": user.display_name or user.username,
+            "profile_url": profile_url,
+        })
+    except Exception as e:
+        logger.error(f"QR generation error: {e}")
+        return jsonify({"success": False, "error": "Failed to generate QR code"}), 500
+
 # ──────────────────────────────────────────────────────────────────────────────
 #  Info Banner Routes
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2059,7 +3053,7 @@ def admin_banners():
 def create_banner():
     try:
         title = escape_html(request.form.get("title", "").strip())
-        content = escape_html(request.form.get("content", "").strip())
+        content = escape_html(request.form.get("content", "").strip())[:5000]
         banner_type = request.form.get("banner_type", "info")
         order = int(request.form.get("order", 0))
         expires_days = request.form.get("expires_days", type=int)
@@ -2258,6 +3252,8 @@ def apply_admin():
 @app.route("/profile/upload-avatar", methods=["POST"])
 @login_required
 def upload_custom_avatar():
+    if not ALLOW_AVATARS:
+        return jsonify({"error": "Загрузка аватарок отключена (экономия хранилища)"}), 403
     if not current_user.can_upload_custom_avatar:
         return jsonify(
             {"error": "У вас недостаточно подписчиков для загрузки своей аватарки. Нужно 1000 подписчиков."}), 403
@@ -2286,6 +3282,8 @@ def upload_custom_avatar():
 @app.route("/profile/upload-cover", methods=["POST"])
 @login_required
 def upload_custom_cover():
+    if not ALLOW_AVATARS:
+        return jsonify({"error": "Загрузка обложек отключена (экономия хранилища)"}), 403
     if not current_user.can_upload_custom_cover:
         return jsonify(
             {"error": "У вас недостаточно подписчиков для загрузки своей обложки. Нужно 5000 подписчиков."}), 403
@@ -2495,7 +3493,8 @@ def admin_dashboard():
         "total_posts": Post.query.count(),
         "total_comments": Comment.query.count(),
         "total_reports": Report.query.filter_by(status='pending').count(),
-        "new_users_today": User.query.filter(User.created_at >= datetime.now(timezone.utc).date()).count(),
+        "new_users_today": User.query.filter(
+            User.created_at >= datetime.combine(datetime.utcnow().date(), datetime.min.time())).count(),
         "banned_users": User.query.filter_by(is_banned=True).count(),
         "pending_verification": VerificationRequest.query.filter_by(status='pending').count(),
         "pending_admin_apps": AdminApplication.query.filter_by(status='pending').count(),
@@ -2506,11 +3505,18 @@ def admin_dashboard():
     recent_logins = LoginHistory.query.order_by(LoginHistory.created_at.desc()).limit(20).all()
     recent_verifications = VerificationRequest.query.order_by(VerificationRequest.created_at.desc()).limit(10).all()
     recent_applications = AdminApplication.query.order_by(AdminApplication.created_at.desc()).limit(10).all()
-    db_info = {'type': 'PostgreSQL' if is_render else 'SQLite', 'version': '15' if is_render else '3', 'size': None}
+    db_info = {'type': 'sqlite' if SQLALCHEMY_DATABASE_URI.startswith('sqlite') else 'postgresql',
+               'size_mb': 0, 'modified': None}
+    if SQLALCHEMY_DATABASE_URI.startswith('sqlite'):
+        db_path = SQLALCHEMY_DATABASE_URI.replace('sqlite:///', '')
+        if os.path.exists(db_path):
+            stat = os.stat(db_path)
+            db_info['size_mb'] = round(stat.st_size / (1024 * 1024), 2)
+            db_info['modified'] = datetime.fromtimestamp(stat.st_mtime)
     return render_template("admin/dashboard.html", stats=stats, recent_users=recent_users,
                            pending_reports=pending_reports, recent_logins=recent_logins,
                            recent_verifications=recent_verifications, recent_applications=recent_applications,
-                           db_info=db_info)
+                           db_info=db_info, backups=_list_backups())
 
 
 @app.route("/admin/users")
@@ -2538,6 +3544,7 @@ def admin_toggle_ban(user_id):
         return redirect(url_for("admin_users"))
     user.is_banned = not user.is_banned
     db.session.commit()
+    audit("user_ban" if user.is_banned else "user_unban", "user", user.id, user.username)
     status = "забанен" if user.is_banned else "разбанен"
     flash(f"Пользователь {user.username} {status}", "success")
     return redirect(url_for("admin_users"))
@@ -2596,6 +3603,7 @@ def admin_delete_user(user_id):
     username = user.username
     db.session.delete(user)
     db.session.commit()
+    audit("user_delete", "user", user_id, username)
     flash(f"Пользователь {username} полностью удален", "success")
     return redirect(url_for("admin_users"))
 
@@ -2742,6 +3750,108 @@ def admin_banned():
 def admin_admins():
     admins = User.query.filter_by(is_admin=True).order_by(User.created_at).all()
     return render_template("admin/admins.html", admins=admins)
+
+
+@app.route("/admin/roles", methods=["GET", "POST"])
+@login_required
+@staff_required
+def admin_roles():
+    """Управление ролями: администратор, куратор, модератор, разработчик."""
+    roles = {
+        "user": {"is_admin": False, "is_curator": False, "is_moderator": False, "is_developer": False},
+        "moderator": {"is_admin": False, "is_curator": False, "is_moderator": True, "is_developer": False},
+        "curator": {"is_admin": False, "is_curator": True, "is_moderator": True, "is_developer": False},
+        "admin": {"is_admin": True, "is_curator": False, "is_moderator": False, "is_developer": False},
+        "developer": {"is_admin": True, "is_curator": False, "is_moderator": False, "is_developer": True},
+    }
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        role = request.form.get("role", "user")
+        user = User.query.filter(func.lower(User.username) == username.lower()).first()
+        if not user:
+            flash(f"Пользователь {username} не найден", "error")
+        elif user.id == current_user.id and role != "developer":
+            flash("Нельзя понизить собственную роль", "error")
+        elif role not in roles:
+            flash("Неизвестная роль", "error")
+        else:
+            for key, value in roles[role].items():
+                setattr(user, key, value)
+            db.session.commit()
+            audit("role_change", "user", user.id, f"{user.username} -> {role}")
+            flash(f"Роль @{user.username} изменена: {role}", "success")
+        return redirect(url_for("admin_roles"))
+
+    staff = (User.query.filter(or_(User.is_admin == True, User.is_developer == True,
+                                   User.is_curator == True, User.is_moderator == True))
+             .order_by(User.username).all())
+    return render_template("admin/roles.html", staff=staff, roles=list(roles.keys()))
+
+
+@app.route("/admin/audit")
+@login_required
+@staff_required
+def admin_audit():
+    action = request.args.get("action", "")
+    page = request.args.get("page", 1, type=int)
+    query = AuditLog.query
+    if action:
+        query = query.filter_by(action=action)
+    logs = query.order_by(AuditLog.created_at.desc()).paginate(page=page, per_page=50, error_out=False)
+    actions = [row[0] for row in db.session.query(AuditLog.action).distinct().all()]
+    return render_template("admin/audit.html", logs=logs, actions=sorted(actions),
+                           current_action=action)
+
+
+@app.route("/admin/storage", methods=["GET", "POST"])
+@login_required
+@staff_required
+def admin_storage():
+    """Панель хранилища: размеры, квоты, очистка медиа и сжатие БД."""
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "purge_media":
+            result = purge_media_storage()
+            clear_missing_media_refs()
+            vacuum_database()
+            audit("storage_purge_media", "system", None, f"files={result['files']}")
+            flash(f"Медиа удалено: файлов {result['files']}", "success")
+        elif action == "vacuum":
+            vacuum_database()
+            audit("storage_vacuum", "system")
+            flash("База данных сжата (VACUUM)", "success")
+        elif action == "cleanup":
+            cleanup_old_data()
+            vacuum_database()
+            audit("storage_cleanup", "system")
+            flash("Старые данные удалены", "success")
+        _storage_cache["ts"] = 0
+        return redirect(url_for("admin_storage"))
+
+    db_bytes = db_storage_bytes(force=True)
+    uploads_bytes = uploads_storage_bytes()
+    info = {
+        "db_bytes": db_bytes,
+        "db_mb": round(db_bytes / (1024 * 1024), 2),
+        "uploads_mb": round(uploads_bytes / (1024 * 1024), 2),
+        "quota_mb": DB_QUOTA_MB,
+        "percent": min(100, round(db_bytes * 100 / (DB_QUOTA_MB * 1024 * 1024), 1)),
+        "mode": "Полный (медиа разрешено)" if ALLOW_MEDIA else "Только сообщения",
+        "avatars": ALLOW_AVATARS,
+        "retention": MESSAGE_RETENTION_DAYS,
+        "counts": {
+            "users": User.query.count(),
+            "posts": Post.query.count(),
+            "messages": Message.query.count(),
+            "comments": Comment.query.count(),
+            "notifications": Notification.query.count(),
+            "voice": VoiceMessage.query.count(),
+            "media_posts": Post.query.filter(Post.media_url != "").count(),
+            "media_messages": Message.query.filter(Message.media_url != "").count(),
+            "audit": AuditLog.query.count(),
+        },
+    }
+    return render_template("admin/storage.html", info=info)
 
 
 @app.route("/admin/logs")
@@ -2911,6 +4021,12 @@ def moderator_spam_patterns():
     if request.method == "POST":
         pattern = escape_html(request.form.get("pattern", "").strip())
         is_regex = bool(request.form.get("is_regex"))
+        if pattern and is_regex:
+            try:
+                re.compile(pattern)
+            except re.error:
+                flash("Некорректное регулярное выражение", "error")
+                return redirect(url_for("moderator_spam_patterns"))
         if pattern:
             existing = SpamPattern.query.filter_by(pattern=pattern).first()
             if not existing:
@@ -2936,6 +4052,84 @@ def moderator_delete_spam_pattern(pattern_id):
     return redirect(url_for("moderator_spam_patterns"))
 
 
+@app.route("/curator")
+@login_required
+@moderator_required
+def curator_dashboard():
+    """Панель куратора: очередь контента, верификация, жалобы."""
+    stats = {
+        "pending_posts": PendingPost.query.filter_by(status='pending').count(),
+        "pending_comments": PendingComment.query.filter_by(status='pending').count(),
+        "pending_reports": Report.query.filter_by(status='pending').count(),
+        "pending_verification": VerificationRequest.query.filter_by(status='pending').count(),
+        "groups": Group.query.count(),
+        "channels": Channel.query.count(),
+    }
+    posts = (PendingPost.query.filter_by(status='pending')
+             .order_by(PendingPost.created_at.asc()).limit(15).all())
+    reports = (Report.query.filter_by(status='pending')
+               .order_by(Report.created_at.desc()).limit(10).all())
+    verifications = (VerificationRequest.query.filter_by(status='pending')
+                     .order_by(VerificationRequest.created_at.asc()).limit(10).all())
+    return render_template("curator/dashboard.html", stats=stats, posts=posts,
+                           reports=reports, verifications=verifications)
+
+
+@app.route("/developer", methods=["GET", "POST"])
+@login_required
+@developer_required
+def developer_dashboard():
+    """Панель разработчика: состояние системы, флаги, журнал, обслуживание."""
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "flags":
+            set_setting("maintenance_mode", "1" if request.form.get("maintenance_mode") else "0")
+            set_setting("registration_open", "1" if request.form.get("registration_open") else "0")
+            set_setting("invite_only", "1" if request.form.get("invite_only") else "0")
+            audit("flags_update", "site", None,
+                  f"maintenance={get_setting('maintenance_mode')} "
+                  f"registration={get_setting('registration_open')}")
+            flash("Флаги обновлены", "success")
+        elif action == "clear_cache":
+            _req_log.clear()
+            _blocked_ips.clear()
+            _login_fails.clear()
+            audit("cache_clear", "system")
+            flash("Кэши и блокировки сброшены", "success")
+        return redirect(url_for("developer_dashboard"))
+
+    import platform as platform_mod
+    import sys as sys_mod
+    from importlib.metadata import version as _pkg_version
+    try:
+        flask_version = _pkg_version("Flask")
+    except Exception:
+        flask_version = "unknown"
+    db_uri = SQLALCHEMY_DATABASE_URI
+    if "@" in db_uri:
+        db_uri = db_uri.split("@")[0].split("//")[0] + "//***@" + db_uri.split("@")[-1]
+    info = {
+        "python": sys_mod.version.split()[0],
+        "platform": platform_mod.platform(),
+        "flask": flask_version,
+        "db": db_uri,
+        "debug": app.debug,
+        "production": is_production,
+        "users": User.query.count(),
+        "posts": Post.query.count(),
+        "messages": Message.query.count(),
+        "calls": Call.query.count(),
+        "uptime": time.strftime("%H:%M:%S", time.gmtime(time.time() - _START_TIME)),
+    }
+    flags = {
+        "maintenance_mode": get_setting("maintenance_mode", "0") == "1",
+        "registration_open": get_setting("registration_open", "1") == "1",
+        "invite_only": get_setting("invite_only", "0") == "1",
+    }
+    logs = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(30).all()
+    return render_template("developer/dashboard.html", info=info, flags=flags, logs=logs)
+
+
 # ================================================================
 # КОНЕЦ_ДОБАВЛЕНО_МОДЕРАТОРСКИЙ_ИНТЕРФЕЙС
 # ================================================================
@@ -2958,7 +4152,7 @@ def settings_account():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             if 'display_name' in data:
                 current_user.display_name = escape_html(data['display_name'][:60])
             if 'bio' in data:
@@ -2968,7 +4162,13 @@ def settings_account():
             if 'website' in data:
                 current_user.website = escape_html(data['website'][:200])
             if 'email' in data and safe_validate_email(data['email']):
-                current_user.email = data['email'].lower()
+                new_email = data['email'].strip().lower()
+                if new_email != current_user.email:
+                    taken = User.query.filter(func.lower(User.email) == new_email,
+                                              User.id != current_user.id).first()
+                    if taken:
+                        return jsonify({"success": False, "error": "Этот email уже занят"}), 400
+                    current_user.email = new_email
             if 'accent_color' in data and data['accent_color']:
                 if re.match(r'^#[0-9a-fA-F]{6}$', data['accent_color']):
                     current_user.accent_color = data['accent_color'][:7]
@@ -3006,13 +4206,72 @@ def settings_account():
     return render_template("settings/account.html", settings=settings)
 
 
+@app.route("/settings/security", methods=["GET", "POST"])
+@login_required
+def settings_security():
+    secret = session.get('totp_secret')
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "generate":
+            secret = generate_totp_secret()
+            session['totp_secret'] = secret
+            flash("Отсканируйте QR-код и подтвердите кодом из приложения", "info")
+            return redirect(url_for("settings_security"))
+        if action == "enable":
+            code = request.form.get("code", "").strip()
+            if secret and verify_totp(secret, code):
+                current_user.two_factor_secret = secret
+                current_user.two_factor_enabled = True
+                db.session.commit()
+                session.pop('totp_secret', None)
+                audit("2fa_enabled", "user", current_user.id)
+                flash("Двухфакторная аутентификация включена", "success")
+            else:
+                flash("Неверный код, попробуйте снова", "error")
+            return redirect(url_for("settings_security"))
+        if action == "disable":
+            password = request.form.get("password", "")
+            if current_user.check_password(password):
+                current_user.two_factor_enabled = False
+                current_user.two_factor_secret = None
+                db.session.commit()
+                audit("2fa_disabled", "user", current_user.id)
+                flash("Двухфакторная аутентификация отключена", "info")
+            else:
+                flash("Неверный пароль", "error")
+            return redirect(url_for("settings_security"))
+
+    qr_code = None
+    if secret and not current_user.two_factor_enabled:
+        qr_code = _qr_data_uri(totp_uri(secret, current_user.username))
+    logins = (LoginHistory.query.filter_by(user_id=current_user.id)
+              .order_by(LoginHistory.created_at.desc()).limit(10).all())
+    return render_template("settings/security.html", secret=secret, qr_code=qr_code, logins=logins)
+
+
+def _qr_data_uri(text: str) -> Optional[str]:
+    """PNG data-URI с QR-кодом для произвольного текста."""
+    try:
+        qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M,
+                           box_size=8, border=2)
+        qr.add_data(text)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    except Exception as exc:
+        logger.error("QR data uri error: %s", exc)
+        return None
+
+
 @app.route("/settings/notifications", methods=["GET", "POST"])
 @login_required
 def settings_notifications():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             for key in ['notify_likes', 'notify_comments', 'notify_follows', 'notify_messages',
                         'notify_voice_messages', 'notify_calls', 'notify_group_posts', 'notify_channel_posts',
                         'notify_chat_photos', 'sound_enabled', 'call_sound_enabled']:
@@ -3037,7 +4296,7 @@ def settings_privacy():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             if 'show_last_seen' in data:
                 settings.show_last_seen = bool(data['show_last_seen'])
             if 'show_online_status' in data:
@@ -3052,6 +4311,10 @@ def settings_privacy():
                 settings.show_profile_photo = bool(data['show_profile_photo'])
             if 'show_bio' in data:
                 settings.show_bio = bool(data['show_bio'])
+            if 'show_followers' in data:
+                settings.show_followers = bool(data['show_followers'])
+            if 'show_following' in data:
+                settings.show_following = bool(data['show_following'])
             if 'data_saver_mode' in data:
                 settings.data_saver_mode = bool(data['data_saver_mode'])
             db.session.commit()
@@ -3068,21 +4331,36 @@ def settings_privacy():
 @admin_required
 def admin_backup_database():
     try:
-        if is_render:
-            flash("Резервное копирование для PostgreSQL временно недоступно", "warning")
-        else:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        if SQLALCHEMY_DATABASE_URI.startswith('sqlite'):
             import shutil
-            db_path = os.path.join(basedir, 'instance', 'kildear.db')
-            backup_path = os.path.join(basedir, 'instance', f'backup_{datetime.now().strftime("%Y%m%d_%H%M%S")}.db')
-            if os.path.exists(db_path):
-                shutil.copy2(db_path, backup_path)
-                flash(f"Резервная копия создана: {os.path.basename(backup_path)}", "success")
-            else:
+            db_path = SQLALCHEMY_DATABASE_URI.replace('sqlite:///', '')
+            backup_path = os.path.join(instance_dir, f'backup_{stamp}.db')
+            if not os.path.exists(db_path):
                 flash("Файл базы данных не найден", "error")
+                return redirect(url_for("admin_database"))
+            shutil.copy2(db_path, backup_path)
+            flash(f"Резервная копия создана: {os.path.basename(backup_path)}", "success")
+        else:
+            # PostgreSQL: используем pg_dump, если он установлен
+            import shutil
+            import subprocess
+            pg_dump = shutil.which('pg_dump')
+            if not pg_dump:
+                flash("pg_dump не найден — резервное копирование PostgreSQL недоступно", "warning")
+                return redirect(url_for("admin_database"))
+            backup_path = os.path.join(instance_dir, f'backup_{stamp}.sql')
+            env = dict(os.environ)
+            with open(backup_path, 'wb') as fh:
+                proc = subprocess.run([pg_dump, database_url], stdout=fh, stderr=subprocess.PIPE,
+                                      env=env, timeout=300)
+            if proc.returncode != 0:
+                raise RuntimeError(proc.stderr.decode('utf-8', 'ignore')[:300])
+            flash(f"Резервная копия PostgreSQL создана: {os.path.basename(backup_path)}", "success")
     except Exception as e:
         logger.error(f"Backup error: {e}", exc_info=True)
         flash("Ошибка при создании резервной копии", "error")
-    return redirect(url_for("admin_dashboard"))
+    return redirect(url_for("admin_database"))
 
 
 @app.route("/settings/chats", methods=["GET", "POST"])
@@ -3091,7 +4369,7 @@ def settings_chats():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             if 'enter_to_send' in data:
                 settings.enter_to_send = bool(data['enter_to_send'])
             if 'show_typing' in data:
@@ -3119,7 +4397,7 @@ def settings_folders():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             if 'folders_data' in data:
                 settings.folders_data = json.dumps(data['folders_data'])
             db.session.commit()
@@ -3138,7 +4416,7 @@ def settings_advanced():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             if 'save_edited_messages' in data:
                 settings.save_edited_messages = bool(data['save_edited_messages'])
             if 'auto_delete_messages' in data:
@@ -3165,7 +4443,7 @@ def settings_sound():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             if 'camera_enabled' in data:
                 settings.camera_enabled = bool(data['camera_enabled'])
             if 'mic_enabled' in data:
@@ -3185,7 +4463,7 @@ def settings_battery():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             if 'battery_saver_mode' in data:
                 settings.battery_saver_mode = bool(data['battery_saver_mode'])
                 session['battery_saver_mode'] = settings.battery_saver_mode
@@ -3210,7 +4488,7 @@ def settings_language():
     settings = current_user.get_settings()
     if request.method == "POST":
         try:
-            data = request.get_json()
+            data = request.get_json(silent=True) or {}
             if 'language' in data:
                 settings.language = data['language']
                 session['language'] = settings.language
@@ -3233,23 +4511,40 @@ def settings_language():
 @app.route("/settings/update", methods=["POST"])
 @login_required
 def update_settings():
+    # Белый список полей: защита от mass-assignment (нельзя переписать user_id и т.п.)
+    bool_keys = {
+        'notify_likes', 'notify_comments', 'notify_follows', 'notify_messages',
+        'notify_voice_messages', 'notify_calls', 'notify_group_posts', 'notify_channel_posts',
+        'notify_chat_photos', 'sound_enabled', 'call_sound_enabled', 'show_last_seen',
+        'show_online_status', 'show_profile_photo', 'show_bio', 'enter_to_send', 'show_typing',
+        'show_read_receipts', 'animations_enabled', 'save_edited_messages', 'data_saver_mode',
+        'auto_play_videos', 'auto_play_gifs', 'camera_enabled', 'mic_enabled',
+        'battery_saver_mode', 'reduce_animations', 'show_followers', 'show_following',
+    }
+    int_keys = {'default_scale', 'sound_volume', 'auto_delete_messages'}
+    str_keys = {'theme', 'font_size', 'chat_font_size', 'language', 'animation_speed',
+                'notification_sound', 'allow_messages_from', 'allow_calls_from',
+                'allow_voice_messages_from', 'chat_background', 'bubble_color_own',
+                'bubble_color_other'}
+    allowed = bool_keys | int_keys | str_keys | {'folders_data'}
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         settings = current_user.get_settings()
         for key, value in data.items():
-            if hasattr(settings, key):
-                if key in ['default_scale', 'sound_volume', 'auto_delete_messages']:
+            if key not in allowed:
+                continue
+            if key in int_keys:
+                try:
                     value = int(value) if value else 0
-                elif key in ['notify_likes', 'notify_comments', 'notify_follows', 'notify_messages',
-                             'notify_voice_messages', 'notify_calls', 'notify_group_posts', 'notify_channel_posts',
-                             'notify_chat_photos', 'sound_enabled', 'call_sound_enabled', 'show_last_seen',
-                             'show_online_status',
-                             'show_profile_photo', 'show_bio', 'enter_to_send', 'show_typing', 'show_read_receipts',
-                             'animations_enabled', 'save_edited_messages', 'data_saver_mode', 'auto_play_videos',
-                             'auto_play_gifs', 'camera_enabled', 'mic_enabled', 'battery_saver_mode',
-                             'reduce_animations']:
-                    value = bool(value)
-                setattr(settings, key, value)
+                except (TypeError, ValueError):
+                    continue
+            elif key in bool_keys:
+                value = bool(value)
+            elif key == 'folders_data':
+                value = json.dumps(value) if not isinstance(value, str) else value
+            else:
+                value = str(value)[:200]
+            setattr(settings, key, value)
         settings.updated_at = datetime.utcnow()
         db.session.commit()
         if 'default_scale' in data:
@@ -3258,8 +4553,9 @@ def update_settings():
             session['language'] = data['language']
         return jsonify({"success": True, "message": "Settings updated"})
     except Exception as e:
+        db.session.rollback()
         logger.error(f"Error updating settings: {e}")
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": "Не удалось сохранить настройки"}), 500
 
 
 @app.route("/settings/blocked")
@@ -3312,6 +4608,9 @@ def settings_export_data():
 @login_required
 @limiter.limit("30 per hour")
 def send_voice_message():
+    blocked = media_disabled_response()
+    if blocked:
+        return blocked
     try:
         receiver_id = request.form.get("receiver_id", type=int)
         audio_file = request.files.get("audio")
@@ -3390,45 +4689,85 @@ def delete_voice_message(message_id):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  Call Routes
+#  Call Routes (WebRTC signaling)
 # ──────────────────────────────────────────────────────────────────────────────
+
+def _webrtc_config() -> dict:
+    """ICE-серверы: STUN всегда, TURN — если задан в окружении."""
+    servers = [
+        {'urls': 'stun:stun.l.google.com:19302'},
+        {'urls': 'stun:stun1.l.google.com:19302'},
+    ]
+    turn_url = os.environ.get('TURN_URL', '').strip()
+    if turn_url:
+        servers.append({
+            'urls': turn_url,
+            'username': os.environ.get('TURN_USERNAME', ''),
+            'credential': os.environ.get('TURN_PASSWORD', ''),
+        })
+    return {'iceServers': servers}
+
+
+def _active_call_for(user_id: int):
+    return Call.query.filter(
+        Call.status.in_(['ringing', 'ongoing']),
+        or_(Call.caller_id == user_id, Call.callee_id == user_id)
+    ).first()
+
 
 @app.route("/call/start", methods=["POST"])
 @login_required
 @limiter.limit("30 per hour")
 def start_call():
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         callee_id = data.get('callee_id')
         call_type = data.get('type', 'audio')
+        if call_type not in ('audio', 'video'):
+            call_type = 'audio'
         callee = User.query.get_or_404(callee_id)
+        if callee.id == current_user.id:
+            return jsonify({"error": "Cannot call yourself"}), 400
         if current_user.is_blocked(callee):
             return jsonify({"error": "Cannot call blocked user"}), 403
-        existing_call = Call.query.filter(
-            and_(or_(and_(Call.caller_id == callee_id, Call.status == 'ongoing'),
-                     and_(Call.callee_id == callee_id, Call.status == 'ongoing')))
-        ).first()
-        if existing_call:
+        if _active_call_for(current_user.id) or _active_call_for(callee.id):
             return jsonify({"error": "User is already in a call"}), 409
-        call = Call(caller_id=current_user.id, callee_id=callee.id, call_type=call_type, status='ongoing')
+
+        call = Call(caller_id=current_user.id, callee_id=callee.id,
+                    call_type=call_type, status='ringing')
         db.session.add(call)
         db.session.commit()
-        webrtc_config = {'iceServers': [
-            {'urls': 'stun:stun.l.google.com:19302'},
-            {'urls': 'stun:stun1.l.google.com:19302'},
-            {'urls': 'stun:stun2.l.google.com:19302'},
-            {'urls': 'stun:stun3.l.google.com:19302'},
-            {'urls': 'stun:stun4.l.google.com:19302'}
-        ]}
-        room = f"user_{callee.id}"
+
+        config = _webrtc_config()
         socketio.emit("incoming_call", {
-            "call_id": call.id, "caller_id": current_user.id, "caller_username": current_user.username,
-            "caller_avatar": current_user.avatar_url, "type": call_type, "webrtc_config": webrtc_config
-        }, room=room)
-        return jsonify({"success": True, "call_id": call.id, "webrtc_config": webrtc_config})
+            "call_id": call.id, "caller_id": current_user.id,
+            "caller_username": current_user.username,
+            "caller_display_name": current_user.display_name or current_user.username,
+            "caller_avatar": current_user.avatar_url,
+            "type": call_type, "webrtc_config": config,
+        }, room=f"user_{callee.id}")
+        return jsonify({"success": True, "call_id": call.id, "webrtc_config": config})
     except Exception as e:
-        logger.error(f"Error starting call: {e}")
-        return jsonify({"error": str(e)}), 500
+        logger.exception("Error starting call: %s", e)
+        return jsonify({"error": "Не удалось начать звонок"}), 500
+
+
+@app.route("/call/<int:call_id>", methods=["GET"])
+@login_required
+def get_call(call_id):
+    call = Call.query.get_or_404(call_id)
+    if current_user.id not in (call.caller_id, call.callee_id):
+        return jsonify({"error": "Not authorized"}), 403
+    other_id = call.callee_id if current_user.id == call.caller_id else call.caller_id
+    other = db.session.get(User, other_id)
+    return jsonify({
+        "id": call.id, "status": call.status, "type": call.call_type,
+        "role": "caller" if current_user.id == call.caller_id else "callee",
+        "peer": {"id": other.id, "username": other.username,
+                 "display_name": other.display_name or other.username,
+                 "avatar": other.avatar_url},
+        "webrtc_config": _webrtc_config(),
+    })
 
 
 @app.route("/call/<int:call_id>/accept", methods=["POST"])
@@ -3437,12 +4776,15 @@ def accept_call(call_id):
     call = Call.query.get_or_404(call_id)
     if call.callee_id != current_user.id:
         return jsonify({"error": "Not authorized"}), 403
+    if call.status != 'ringing':
+        return jsonify({"error": "Звонок уже завершён"}), 409
     call.status = 'ongoing'
     call.started_at = datetime.utcnow()
     db.session.commit()
-    room = f"user_{call.caller_id}"
-    socketio.emit("call_accepted", {"call_id": call.id, "accepted_by": current_user.id}, room=room)
-    return jsonify({"success": True})
+    socketio.emit("call_accepted", {
+        "call_id": call.id, "accepted_by": current_user.id, "type": call.call_type,
+    }, room=f"user_{call.caller_id}")
+    return jsonify({"success": True, "type": call.call_type})
 
 
 @app.route("/call/<int:call_id>/reject", methods=["POST"])
@@ -3454,8 +4796,8 @@ def reject_call(call_id):
     call.status = 'rejected'
     call.ended_at = datetime.utcnow()
     db.session.commit()
-    room = f"user_{call.caller_id}"
-    socketio.emit("call_rejected", {"call_id": call.id, "rejected_by": current_user.id}, room=room)
+    socketio.emit("call_rejected", {"call_id": call.id, "rejected_by": current_user.id},
+                  room=f"user_{call.caller_id}")
     return jsonify({"success": True})
 
 
@@ -3463,18 +4805,34 @@ def reject_call(call_id):
 @login_required
 def end_call(call_id):
     call = Call.query.get_or_404(call_id)
-    if call.caller_id != current_user.id and call.callee_id != current_user.id:
+    if current_user.id not in (call.caller_id, call.callee_id):
         return jsonify({"error": "Not authorized"}), 403
-    call.status = 'completed'
+    was_ongoing = call.status == 'ongoing'
+    call.status = 'completed' if was_ongoing else ('missed' if call.status == 'ringing' else call.status)
     call.ended_at = datetime.utcnow()
     if call.started_at:
-        duration = (call.ended_at - call.started_at).seconds
-        call.duration = duration
+        call.duration = max(0, int((call.ended_at - call.started_at).total_seconds()))
     db.session.commit()
-    other_id = call.caller_id if call.callee_id == current_user.id else call.callee_id
-    room = f"user_{other_id}"
-    socketio.emit("call_ended", {"call_id": call.id, "ended_by": current_user.id, "duration": call.duration}, room=room)
-    return jsonify({"success": True})
+    other_id = call.callee_id if current_user.id == call.caller_id else call.caller_id
+    socketio.emit("call_ended", {
+        "call_id": call.id, "ended_by": current_user.id, "duration": call.duration,
+    }, room=f"user_{other_id}")
+    return jsonify({"success": True, "duration": call.duration})
+
+
+@app.route("/calls")
+@login_required
+def calls_page():
+    calls = (Call.query.filter(or_(Call.caller_id == current_user.id, Call.callee_id == current_user.id))
+             .order_by(Call.started_at.desc()).limit(100).all())
+    items = []
+    for call in calls:
+        other = db.session.get(User, call.callee_id if current_user.id == call.caller_id else call.caller_id)
+        if not other:
+            continue
+        items.append({"call": call, "other": other,
+                      "outgoing": call.caller_id == current_user.id})
+    return render_template("calls.html", items=items)
 
 
 @app.route("/call/history")
@@ -3484,12 +4842,14 @@ def call_history():
                               ).order_by(Call.started_at.desc()).limit(50).all()
     call_list = []
     for call in calls:
-        other = User.query.get(call.caller_id if call.callee_id == current_user.id else call.callee_id)
+        other = db.session.get(User, call.caller_id if call.callee_id == current_user.id else call.callee_id)
+        if not other:
+            continue
         call_list.append({
             "id": call.id, "other_user": {"id": other.id, "username": other.username,
                                           "display_name": other.display_name, "avatar": other.avatar_url},
             "type": call.call_type, "status": call.status, "duration": call.duration,
-            "started_at": call.started_at.isoformat(), "is_outgoing": call.caller_id == current_user.id
+            "started_at": call.started_at.isoformat(), "is_outgoing": call.caller_id == current_user.id,
         })
     return jsonify({"calls": call_list})
 
@@ -3505,6 +4865,9 @@ def api_send_photo_message(username):
     """
     Отправка фото в личном чате с автоматическим сжатием
     """
+    blocked = media_disabled_response()
+    if blocked:
+        return blocked
     if not safe_validate_username(username):
         return jsonify({"error": "Invalid username"}), 400
 
@@ -3624,9 +4987,12 @@ def api_get_conversations():
                 "is_own": last.sender_id == current_user.id if last else None
             } if last else None,
             "unread_count": unread,
-            "encryption_enabled": encryption_enabled
+            "encryption_enabled": encryption_enabled,
+            "_sort_ts": last.created_at.timestamp() if last else 0,
         })
-    conversations.sort(key=lambda x: x.get("last_message", {}).get("time", ""), reverse=True)
+    conversations.sort(key=lambda x: x.get("_sort_ts", 0), reverse=True)
+    for conv in conversations:
+        conv.pop("_sort_ts", None)
     return jsonify({"conversations": conversations})
 
 
@@ -3636,8 +5002,10 @@ def api_get_messages(username):
     if not safe_validate_username(username):
         return jsonify({"error": "Invalid username"}), 400
     partner = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
-    after_id = request.args.get('after_id', type=int, default=0)
-    limit = request.args.get('limit', type=int, default=100)
+    after_id = request.args.get('after_id', type=int, default=0) or 0
+    before_id = request.args.get('before_id', type=int, default=0) or 0
+    limit = request.args.get('limit', type=int, default=50) or 50
+    limit = max(1, min(limit, 200))
     if current_user.is_blocked(partner):
         return jsonify({"error": "Blocked user"}), 403
     query = Message.query.filter(
@@ -3646,8 +5014,19 @@ def api_get_messages(username):
         Message.is_deleted == False
     )
     if after_id > 0:
-        query = query.filter(Message.id > after_id)
-    messages = query.order_by(Message.created_at.asc()).limit(limit).all()
+        # Новые сообщения после указанного id (для polling)
+        messages = (query.filter(Message.id > after_id)
+                    .order_by(Message.id.asc()).limit(limit).all())
+    else:
+        # Последние N сообщений (раньше возвращались самые старые из 100)
+        if before_id > 0:
+            query = query.filter(Message.id < before_id)
+        messages = (query.order_by(Message.id.desc()).limit(limit).all())[::-1]
+    message_ids = [m.id for m in messages]
+    saved_ids = {row.message_id for row in SavedMessage.query.filter(
+        SavedMessage.user_id == current_user.id,
+        SavedMessage.message_id.in_(message_ids),
+    ).all()} if message_ids else set()
     return jsonify({
         "messages": [{
             "id": m.id, "sender_id": m.sender_id, "sender_username": m.sender.username,
@@ -3655,17 +5034,55 @@ def api_get_messages(username):
             "content": m.content,
             "media_url": m.media_url,
             "is_read": m.is_read, "is_edited": m.is_edited, "edit_count": m.edit_count,
+            "is_pinned": bool(m.is_pinned),
+            "is_saved": m.id in saved_ids,
+            "location_name": m.location_name or "",
+            "latitude": m.latitude,
+            "longitude": m.longitude,
             "reply_to_id": m.reply_to_id,
             "reply_to": {
-                "id": m.reply_to.id, "content": m.reply_to.content[:100],
-                "sender_username": m.reply_to.sender.username
+                "id": m.reply_to.id,
+                "content": m.reply_to.content if m.reply_to.is_encrypted else m.reply_to.content[:100],
+                "sender_username": m.reply_to.sender.username,
+                "sender_id": m.reply_to.sender_id,
+                "is_encrypted": m.reply_to.is_encrypted,
+                "encrypted_key": m.reply_to.encrypted_key,
+                "iv": m.reply_to.iv,
             } if m.reply_to else None,
             "created_at": m.created_at.isoformat(), "time": m.created_at.strftime("%H:%M"),
             "is_encrypted": m.is_encrypted,
             "encrypted_key": m.encrypted_key,
             "iv": m.iv,
+            "reactions": _message_reactions(m.id, current_user.id),
         } for m in messages]
     })
+
+
+@app.route("/api/messages/search")
+@login_required
+def api_search_messages():
+    """Поиск по незашифрованным сообщениям пользователя."""
+    q = request.args.get("q", "").strip()[:100]
+    if len(q) < 2:
+        return jsonify({"messages": []})
+    pattern = f"%{q}%"
+    rows = (Message.query.filter(
+        or_(Message.sender_id == current_user.id, Message.receiver_id == current_user.id),
+        Message.is_deleted == False,
+        Message.is_encrypted == False,
+        Message.content.ilike(pattern),
+    ).order_by(Message.created_at.desc()).limit(50).all())
+    result = []
+    for m in rows:
+        other = m.receiver if m.sender_id == current_user.id else m.sender
+        result.append({
+            "id": m.id, "content": m.content, "created_at": m.created_at.isoformat(),
+            "with": {"id": other.id, "username": other.username,
+                     "display_name": other.display_name or other.username,
+                     "avatar": other.avatar_url},
+            "is_own": m.sender_id == current_user.id,
+        })
+    return jsonify({"messages": result})
 
 
 @app.route("/api/messages/<username>/send", methods=["POST"])
@@ -3677,14 +5094,24 @@ def api_send_message(username):
     partner = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
     if current_user.is_blocked(partner):
         return jsonify({"error": "Cannot send message to blocked user"}), 403
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     if not data:
         return jsonify({"error": "No data"}), 400
-    content = escape_html(data.get("content", "").strip())
+    content = escape_html(data.get("content", "").strip())[:4000]
     reply_to_id = data.get("reply_to_id", None)
     is_encrypted = data.get("is_encrypted", False)
     encrypted_key = data.get("encrypted_key", None)
     iv = data.get("iv", None)
+    location_name = escape_html((data.get("location_name") or "").strip())[:120]
+    latitude = data.get("latitude")
+    longitude = data.get("longitude")
+    try:
+        latitude = float(latitude) if latitude is not None else None
+        longitude = float(longitude) if longitude is not None else None
+        if latitude is None or longitude is None or not (-90 <= latitude <= 90) or not (-180 <= longitude <= 180):
+            latitude = longitude = None
+    except (TypeError, ValueError):
+        latitude = longitude = None
 
     if is_encrypted and encrypted_key and iv:
         msg = Message(
@@ -3694,16 +5121,22 @@ def api_send_message(username):
             is_encrypted=True,
             encrypted_key=encrypted_key,
             iv=iv,
-            reply_to_id=reply_to_id
+            reply_to_id=reply_to_id,
+            location_name=location_name,
+            latitude=latitude,
+            longitude=longitude,
         )
     else:
-        if not content:
+        if not content and not location_name:
             return jsonify({"error": "Message cannot be empty"}), 400
         msg = Message(
             sender_id=current_user.id,
             receiver_id=partner.id,
             content=content,
-            reply_to_id=reply_to_id
+            reply_to_id=reply_to_id,
+            location_name=location_name,
+            latitude=latitude,
+            longitude=longitude,
         )
     db.session.add(msg)
     db.session.commit()
@@ -3724,9 +5157,38 @@ def api_send_message(username):
         "is_encrypted": msg.is_encrypted,
         "encrypted_key": msg.encrypted_key,
         "iv": msg.iv,
+        "location_name": msg.location_name,
+        "latitude": msg.latitude,
+        "longitude": msg.longitude,
+        "is_pinned": bool(msg.is_pinned),
         "created_at": msg.created_at.isoformat(),
         "time": msg.created_at.strftime("%H:%M")
     }, room=room)
+
+    # ── Бот: доставляем апдейт и отвечаем на служебные команды ─────────────
+    if partner.is_bot:
+        if not partner.bot_enabled:
+            bot_reply(partner, current_user, "Бот временно отключён владельцем.")
+        else:
+            bot_deliver_update(partner, {
+                "update_id": msg.id,
+                "message": {
+                    "message_id": msg.id,
+                    "date": int(msg.created_at.timestamp()),
+                    "from": {"id": current_user.id, "username": current_user.username,
+                             "display_name": current_user.display_name or current_user.username},
+                    "chat": {"id": current_user.id, "type": "private"},
+                    "text": content,
+                },
+            })
+            lowered = content.strip().lower()
+            if lowered in ("/start", "/старт", "start"):
+                bot_reply(partner, current_user, bot_help_text(partner))
+            elif not (partner.bot_webhook_url or "").strip():
+                already_replied = Message.query.filter_by(
+                    sender_id=partner.id, receiver_id=current_user.id).count() > 0
+                if not already_replied and partner.bot_welcome:
+                    bot_reply(partner, current_user, partner.bot_welcome)
 
     return jsonify({
         "success": True,
@@ -3746,13 +5208,50 @@ def api_send_message(username):
     })
 
 
+@app.route("/api/messages/<int:message_id>/react", methods=["POST"])
+@login_required
+def api_react_message(message_id):
+    msg = Message.query.get_or_404(message_id)
+    if current_user.id not in (msg.sender_id, msg.receiver_id):
+        return jsonify({"error": "Not authorized"}), 403
+    data = request.get_json(silent=True) or {}
+    emoji = (data.get("emoji") or "").strip()[:8]
+    if not emoji:
+        return jsonify({"error": "Emoji required"}), 400
+    existing = MessageReaction.query.filter_by(message_id=msg.id, user_id=current_user.id,
+                                               reaction=emoji).first()
+    if existing:
+        db.session.delete(existing)
+        user_reacted = False
+    else:
+        db.session.add(MessageReaction(message_id=msg.id, user_id=current_user.id, reaction=emoji))
+        user_reacted = True
+    db.session.commit()
+    reactions = _message_reactions(msg.id, current_user.id)
+    room = "_".join(sorted([str(msg.sender_id), str(msg.receiver_id)]))
+    socketio.emit("message_reaction", {"message_id": msg.id, "reactions": reactions}, room=room)
+    return jsonify({"success": True, "reactions": reactions, "user_reacted": user_reacted})
+
+
+def _message_reactions(message_id: int, user_id: int) -> dict:
+    """Собирает реакции сообщения в формате {emoji: {count, user_reacted}}."""
+    rows = MessageReaction.query.filter_by(message_id=message_id).all()
+    result = {}
+    for row in rows:
+        item = result.setdefault(row.reaction, {"count": 0, "user_reacted": False})
+        item["count"] += 1
+        if row.user_id == user_id:
+            item["user_reacted"] = True
+    return result
+
+
 @app.route("/api/messages/<int:message_id>/edit", methods=["POST"])
 @login_required
 def api_edit_message(message_id):
     msg = Message.query.get_or_404(message_id)
     if msg.sender_id != current_user.id:
         return jsonify({"error": "Cannot edit other's messages"}), 403
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     new_content = escape_html(data.get("content", "").strip())
     if not new_content:
         return jsonify({"error": "Content cannot be empty"}), 400
@@ -3785,9 +5284,11 @@ def api_delete_message(message_id):
 @login_required
 def api_forward_message(message_id):
     original_msg = Message.query.get_or_404(message_id)
+    if current_user.id not in (original_msg.sender_id, original_msg.receiver_id):
+        return jsonify({"error": "Not authorized"}), 403
     if original_msg.is_deleted:
         return jsonify({"error": "Message not found"}), 404
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     target_username = data.get("target_username")
     if not target_username:
         return jsonify({"error": "Target username required"}), 400
@@ -3809,6 +5310,82 @@ def api_forward_message(message_id):
         "created_at": new_msg.created_at.isoformat(), "time": new_msg.created_at.strftime("%H:%M")
     }, room=room)
     return jsonify({"success": True, "message_id": new_msg.id})
+
+
+@app.route("/api/messages/<int:message_id>/pin", methods=["POST"])
+@login_required
+def api_pin_message(message_id):
+    msg = Message.query.get_or_404(message_id)
+    if current_user.id not in (msg.sender_id, msg.receiver_id):
+        return jsonify({"error": "Not authorized"}), 403
+    msg.is_pinned = not bool(msg.is_pinned)
+    msg.pinned_at = datetime.utcnow() if msg.is_pinned else None
+    db.session.commit()
+    room = "_".join(sorted([str(msg.sender_id), str(msg.receiver_id)]))
+    socketio.emit("message_pinned", {
+        "message_id": msg.id, "is_pinned": bool(msg.is_pinned),
+    }, room=room)
+    return jsonify({"success": True, "is_pinned": bool(msg.is_pinned)})
+
+
+@app.route("/api/messages/<int:message_id>/save", methods=["POST"])
+@login_required
+def api_save_message(message_id):
+    msg = Message.query.get_or_404(message_id)
+    if current_user.id not in (msg.sender_id, msg.receiver_id):
+        return jsonify({"error": "Not authorized"}), 403
+    existing = SavedMessage.query.filter_by(user_id=current_user.id, message_id=msg.id).first()
+    if existing:
+        db.session.delete(existing)
+        saved = False
+    else:
+        db.session.add(SavedMessage(user_id=current_user.id, message_id=msg.id))
+        saved = True
+    db.session.commit()
+    return jsonify({"success": True, "saved": saved})
+
+
+@app.route("/api/messages/<username>/pinned")
+@login_required
+def api_pinned_messages(username):
+    if not safe_validate_username(username):
+        return jsonify({"error": "Invalid username"}), 400
+    partner = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
+    rows = Message.query.filter(
+        or_(and_(Message.sender_id == current_user.id, Message.receiver_id == partner.id),
+            and_(Message.sender_id == partner.id, Message.receiver_id == current_user.id)),
+        Message.is_deleted == False,
+        Message.is_pinned == True,
+    ).order_by(Message.pinned_at.desc()).all()
+    return jsonify({"messages": [{
+        "id": m.id,
+        "content": "🔒 Зашифрованное сообщение" if m.is_encrypted else m.content,
+        "sender_username": m.sender.username,
+        "created_at": m.created_at.isoformat(),
+    } for m in rows]})
+
+
+@app.route("/saved")
+@login_required
+def saved_messages_page():
+    rows = (SavedMessage.query.filter_by(user_id=current_user.id)
+            .order_by(SavedMessage.created_at.desc()).limit(200).all())
+    messages = []
+    for row in rows:
+        message = row.message
+        if not message or message.is_deleted:
+            continue
+        other = message.receiver if message.sender_id == current_user.id else message.sender
+        messages.append({
+            "id": message.id,
+            "content": "🔒 Зашифрованное сообщение" if message.is_encrypted else message.content,
+            "media_url": message.media_url,
+            "location_name": message.location_name,
+            "created_at": message.created_at,
+            "is_own": message.sender_id == current_user.id,
+            "other": other,
+        })
+    return render_template("saved_messages.html", messages=messages)
 
 
 @app.route("/api/messages/<username>/read", methods=["POST"])
@@ -3851,7 +5428,7 @@ def user_keys():
             "encrypted_private_key": current_user.encrypted_private_key
         })
     else:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         public_key = data.get("public_key")
         encrypted_private_key = data.get("encrypted_private_key")
         if not public_key or not encrypted_private_key:
@@ -3883,6 +5460,9 @@ def group_send_photo(slug):
     """
     Отправка фото в группе с автоматическим сжатием
     """
+    blocked = media_disabled_response()
+    if blocked:
+        return blocked
     g = Group.query.filter_by(slug=slug).first_or_404()
     if not g.members.filter(User.id == current_user.id).count():
         return jsonify({"error": "You are not a member of this group"}), 403
@@ -3950,6 +5530,9 @@ def channel_send_photo(slug):
     """
     Отправка фото в канале с автоматическим сжатием
     """
+    blocked = media_disabled_response()
+    if blocked:
+        return blocked
     c = Channel.query.filter_by(slug=slug).first_or_404()
     if c.owner_id != current_user.id and not current_user.is_admin:
         return jsonify({"error": "You are not the owner of this channel"}), 403
@@ -4088,6 +5671,9 @@ def report_comment(comment_id):
 def register():
     if current_user.is_authenticated:
         return redirect(url_for("index"))
+    if not site_flags().get("registration_open", True):
+        flash("Регистрация временно закрыта администрацией.", "info")
+        return redirect(url_for("login"))
     if request.method == "POST":
         try:
             username = request.form.get("username", "").strip()
@@ -4118,6 +5704,21 @@ def register():
                 flash("Ваш IP-адрес заблокирован, регистрация невозможна.", "error")
                 return render_template("register.html")
 
+            registration_ip = get_client_ip()
+            one_ip_enabled = True
+            try:
+                import kildear_pro as _pro
+                one_ip_enabled = _pro.feature_on("one_account_per_ip", True)
+            except Exception:
+                one_ip_enabled = True
+            if one_ip_enabled and (is_production or registration_ip not in ("127.0.0.1", "::1", "localhost")):
+                existing_ip = User.query.filter_by(registration_ip=registration_ip).first()
+                if existing_ip:
+                    flash("На этот IP уже зарегистрирован аккаунт. Один IP — один аккаунт. "
+                          "Если это ошибка, напишите в поддержку.", "error")
+                    audit("register_ip_denied", "user", existing_ip.id, registration_ip)
+                    return render_template("register.html")
+
             existing_user = User.query.filter((User.username == username) | (User.email == email)).first()
             if existing_user:
                 if existing_user.username == username:
@@ -4127,11 +5728,24 @@ def register():
                 return render_template("register.html")
             user = User(username=username, email=email, display_name=username, preset_avatar=1,
                         bio="", accent_color="#6c63ff", is_private=False, is_verified=False, is_banned=False)
+            user.registration_ip = registration_ip
             user.set_password(password)
             if public_key and encrypted_private_key:
                 user.public_key = public_key
                 user.encrypted_private_key = encrypted_private_key
             db.session.add(user)
+            db.session.commit()
+            audit("register", "user", user.id, user.username)
+            if pro_verification_required():
+                pro_issue_verification(user, ip=get_client_ip())
+                pro_event("register_pending_email", "info", user.email,
+                          user_id=user.id, commit=False)
+                db.session.commit()
+                flash("Аккаунт создан! Мы отправили письмо со ссылкой на "
+                      f"{user.email}. Подтвердите адрес, чтобы войти.", "success")
+                return redirect(url_for("pro_verify_sent", email=user.email))
+            user.email_verified = True
+            user.email_verified_at = datetime.utcnow()
             db.session.commit()
             login_user(user, remember=True)
             flash(f"Добро пожаловать в Kildear, {username}! 🎉", "success")
@@ -4142,6 +5756,26 @@ def register():
             flash("Произошла ошибка при регистрации. Пожалуйста, попробуйте позже.", "error")
             return render_template("register.html")
     return render_template("register.html")
+
+
+def _finish_login(user, remember: bool, ip: str, user_agent: str) -> None:
+    login_user(user, remember=remember)
+    session.permanent = remember
+    user.is_online = True
+    user.last_seen = datetime.utcnow()
+    user.check_and_update_permissions()
+    login_clear_fails(user.username)
+    login_clear_fails(user.email or "")
+    try:
+        db.session.add(LoginHistory(
+            user_id=user.id,
+            ip_address=mask_sensitive_data(ip, 2) if is_production else ip,
+            user_agent=mask_sensitive_data(user_agent, 10)[:200],
+            success=True,
+        ))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -4155,19 +5789,32 @@ def login():
         remember = bool(request.form.get("remember"))
         ip = get_client_ip()
         user_agent = request.headers.get('User-Agent', '')
+
+        if identifier and login_is_locked(identifier):
+            flash("Слишком много неудачных попыток. Попробуйте через 15 минут.", "error")
+            audit("login_locked", "user", None, identifier)
+            return render_template("login.html"), 429
+
         user = User.query.filter(or_(func.lower(User.username) == identifier.lower(),
                                      func.lower(User.email) == identifier.lower())).first()
         login_success = False
-        if user and user.check_password(password) and not user.is_banned:
-            login_user(user, remember=remember)
-            session.permanent = remember
-            user.is_online = True
-            user.last_seen = datetime.utcnow()
-            user.check_and_update_permissions()
+        if user and not user.is_bot and user.check_password(password) and not user.is_banned:
+            if not pro_email_verified(user):
+                audit("login_unverified_email", "user", user.id, user.email)
+                flash("Подтвердите e-mail, чтобы войти. Проверьте почту или "
+                      "отправьте письмо повторно.", "warning")
+                return redirect(url_for("pro_verify_sent", email=user.email))
+            if user.two_factor_enabled and user.two_factor_secret:
+                session['pending_2fa'] = {"uid": user.id, "remember": remember, "ts": time.time()}
+                flash("Введите код из приложения-аутентификатора", "info")
+                return redirect(url_for("login_2fa"))
+            _finish_login(user, remember, ip, user_agent)
             login_success = True
             flash(f"С возвращением, {user.username}! 👋", "success")
         else:
             track_failure(ip)
+            if identifier:
+                login_register_fail(identifier)
             flash("Неверные учетные данные.", "error")
         try:
             login_history = LoginHistory(
@@ -4189,6 +5836,29 @@ def login():
     return render_template("login.html")
 
 
+@app.route("/login/2fa", methods=["GET", "POST"])
+def login_2fa():
+    """Второй фактор: TOTP-код из приложения-аутентификатора."""
+    pending = session.get('pending_2fa')
+    if not pending or time.time() - pending.get('ts', 0) > 300:
+        session.pop('pending_2fa', None)
+        flash("Сессия подтверждения истекла, войдите снова", "error")
+        return redirect(url_for("login"))
+    if request.method == "POST":
+        code = request.form.get("code", "").strip()
+        user = db.session.get(User, pending['uid'])
+        if user and verify_totp(user.two_factor_secret, code):
+            remember = pending.get('remember', False)
+            session.pop('pending_2fa', None)
+            _finish_login(user, remember, get_client_ip(), request.headers.get('User-Agent', ''))
+            audit("login_2fa", "user", user.id)
+            flash(f"С возвращением, {user.username}! 👋", "success")
+            return redirect(url_for("index"))
+        login_register_fail(user.username if user else "")
+        flash("Неверный код. Попробуйте ещё раз.", "error")
+    return render_template("login_2fa.html")
+
+
 @app.route("/logout")
 @login_required
 def logout():
@@ -4204,21 +5874,102 @@ def logout():
 #  Feed / Home
 # ──────────────────────────────────────────────────────────────────────────────
 
-@app.route("/")
+@app.route("/healthz")
+def healthz():
+    """Проверка живости для хостинга/мониторинга."""
+    try:
+        db.session.execute(text("SELECT 1"))
+        return jsonify({"status": "ok", "db": "ok"})
+    except Exception as exc:
+        logger.error("Healthcheck failed: %s", exc)
+        return jsonify({"status": "error", "db": "unavailable"}), 503
+
+
+@app.route("/maintenance")
+def maintenance():
+    return render_template("maintenance.html"), 503
+
+
+def _suggest_people(user, limit: int = 8):
+    """«Люди, которых вы можете знать»: общие подписки, город, активность."""
+    followed = {item.id for item in user.following}
+    blocked = {item.id for item in user.blocked_users}
+    excluded = followed | blocked | {user.id}
+    candidates = (User.query
+                  .filter(~User.id.in_(excluded),
+                          User.is_banned == False, User.is_deleted == False,
+                          User.is_bot == False)
+                  .order_by(User.last_seen.desc().nullslast())
+                  .limit(80).all())
+    scored = []
+    for candidate in candidates:
+        mutual = 0
+        if followed:
+            try:
+                mutual = candidate.followers.filter(User.id.in_(followed)).count()
+            except Exception:
+                mutual = 0
+        score = mutual * 12
+        if user.location and candidate.location and user.location.strip().lower() == candidate.location.strip().lower():
+            score += 4
+        if candidate.is_verified:
+            score += 1
+        if candidate.last_seen and (datetime.utcnow() - candidate.last_seen).days <= 7:
+            score += 2
+        if candidate.follower_count >= 10:
+            score += 1
+        scored.append((score, mutual, candidate))
+    scored.sort(key=lambda item: (-item[0], -item[2].follower_count, item[2].id))
+    return [candidate for _score, _mutual, candidate in scored[:limit]]
+
+
+@app.route("/people")
+@login_required
+def people_page():
+    people = _suggest_people(current_user, limit=24)
+    return render_template("people.html", people=people)
+
+
+@app.route("/") 
 @login_required
 def index():
     page = request.args.get("page", 1, type=int)
     followed_ids = [u.id for u in current_user.following.all()] + [current_user.id]
     blocked_ids = [b.id for b in current_user.blocked_users]
-    posts = (Post.query.filter(Post.user_id.in_(followed_ids))
-             .filter(Post.user_id.notin_(blocked_ids))
-             .order_by(Post.created_at.desc())
-             .paginate(page=page, per_page=15, error_out=False))
-    suggestions = (User.query.filter(User.id.notin_(followed_ids + blocked_ids))
-                   .filter(User.id != current_user.id)
-                   .order_by(func.random()).limit(5).all())
+    banned_ids = [row[0] for row in db.session.query(User.id).filter_by(is_banned=True).all()]
+    excluded = blocked_ids + banned_ids
+
+    hidden_post_ids = {row.post_id for row in PostFeedback.query.filter_by(
+        user_id=current_user.id, action="not_interested").all()}
+    hidden_authors = {int(row.value) for row in FeedPreference.query.filter(
+        FeedPreference.user_id == current_user.id,
+        FeedPreference.kind == "author",
+        FeedPreference.weight >= 3,
+    ).all() if str(row.value).isdigit()}
+    hidden_tags = [row.value for row in FeedPreference.query.filter(
+        FeedPreference.user_id == current_user.id,
+        FeedPreference.kind == "hashtag",
+        FeedPreference.weight >= 2,
+    ).order_by(FeedPreference.weight.desc()).limit(8).all()]
+
+    query = (Post.query.filter(Post.user_id.in_(followed_ids))
+             .filter(Post.user_id.notin_(excluded + list(hidden_authors))))
+    if hidden_post_ids:
+        query = query.filter(Post.id.notin_(list(hidden_post_ids)))
+    for tag in hidden_tags:
+        query = query.filter(~Post.content.ilike(f"%#{tag}%"))
+    posts = query.order_by(Post.created_at.desc()).paginate(page=page, per_page=15, error_out=False)
+
+    suggestions = _suggest_people(current_user, limit=5)
     permissions = current_user.check_and_update_permissions()
-    return render_template("index.html", posts=posts, suggestions=suggestions, permissions=permissions)
+    post_ids = set()
+    for item in posts.items:
+        post_ids.add(item.id)
+        if item.repost_of_id:
+            post_ids.add(item.repost_of_id)
+    reactions = {pid: _post_reactions(pid, current_user.id) for pid in post_ids}
+    return render_template("index.html", posts=posts, suggestions=suggestions,
+                           permissions=permissions, reactions=reactions)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -4229,10 +5980,14 @@ def index():
 @login_required
 @limiter.limit("30 per hour")
 def create_post():
-    content = escape_html(request.form.get("content", "").strip())
-    media_file = request.files.get("media")
+    content = escape_html(request.form.get("content", "").strip())[:5000]
+    media_file = (request.files.get("media") or request.files.get("image")
+                  or request.files.get("video"))
     media_url = ""
     media_type = "text"
+    if media_file and media_file.filename and not ALLOW_MEDIA:
+        flash("Загрузка фото и видео отключена: хранилище только для сообщений", "info")
+        return redirect(request.referrer or url_for("index"))
     if media_file and media_file.filename:
         try:
             safe_filename = sanitize_filename(media_file.filename)
@@ -4254,7 +6009,13 @@ def create_post():
             logger.error(f"Ошибка при сохранении файла: {e}")
             flash("Ошибка при загрузке файла", "error")
             return redirect(url_for("index"))
-    if not content and not media_url:
+    poll_question = escape_html(request.form.get("poll_question", "").strip())[:300]
+    poll_options_raw = request.form.get("poll_options", "")
+    poll_options = [escape_html(line.strip())[:200]
+                    for line in poll_options_raw.splitlines() if line.strip()][:10]
+    has_poll = bool(poll_question and len(poll_options) >= 2)
+
+    if not content and not media_url and not has_poll:
         flash("Пост не может быть пустым.", "error")
         return redirect(url_for("index"))
 
@@ -4278,6 +6039,15 @@ def create_post():
     db.session.add(post)
     db.session.commit()
 
+    if has_poll:
+        poll = Poll(post_id=post.id, question=poll_question,
+                    is_multiple=bool(request.form.get("poll_multiple")))
+        db.session.add(poll)
+        db.session.flush()
+        for option_text in poll_options:
+            db.session.add(PollOption(poll_id=poll.id, text=option_text))
+        db.session.commit()
+
     if content:
         notify_mentions(content, current_user, post_id=post.id, type='mention')
 
@@ -4300,7 +6070,8 @@ def view_post(post_id):
     post.views += 1
     db.session.commit()
     comments = post.comments.order_by(Comment.created_at.asc()).all()
-    return render_template("post_detail.html", post=post, comments=comments)
+    return render_template("post_detail.html", post=post, comments=comments,
+                           reactions=_post_reactions(post.id, current_user.id))
 
 
 @app.route("/post/<int:post_id>/like", methods=["POST"])
@@ -4335,7 +6106,7 @@ def add_comment(post_id):
     post = Post.query.get_or_404(post_id)
     if post.author.id in [b.id for b in current_user.blocked_users]:
         return jsonify({"error": "Cannot interact with blocked user"}), 403
-    content = escape_html(request.form.get("content", "").strip())
+    content = escape_html(request.form.get("content", "").strip())[:2000]
     if not content:
         return jsonify({"error": "Comment cannot be empty."}), 400
 
@@ -4372,6 +6143,251 @@ def add_comment(post_id):
                     "content": c.content, "created_at": c.created_at.strftime("%b %d, %Y")})
 
 
+@app.route("/comment/<int:comment_id>/delete", methods=["POST"])
+@login_required
+def delete_comment(comment_id):
+    comment = Comment.query.get_or_404(comment_id)
+    if comment.user_id != current_user.id and comment.post.user_id != current_user.id and not current_user.is_admin:
+        return jsonify({"error": "Not authorized"}), 403
+    post_id = comment.post_id
+    db.session.delete(comment)
+    db.session.commit()
+    if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.is_json:
+        return jsonify({"success": True})
+    flash("Комментарий удалён", "info")
+    return redirect(url_for("view_post", post_id=post_id))
+
+
+@app.route("/post/<int:post_id>/edit", methods=["POST"])
+@login_required
+def edit_post(post_id):
+    post = Post.query.get_or_404(post_id)
+    if post.user_id != current_user.id and not (current_user.is_admin or current_user.is_curator):
+        abort(403)
+    content = escape_html(request.form.get("content", "").strip())[:5000]
+    if not content and not post.media_url:
+        flash("Пост не может быть пустым", "error")
+        return redirect(url_for("view_post", post_id=post.id))
+    post.content = content
+    post.is_edited = True
+    db.session.commit()
+    audit("post_edit", "post", post.id)
+    flash("Пост обновлён", "success")
+    return redirect(url_for("view_post", post_id=post.id))
+
+
+@app.route("/post/<int:post_id>/bookmark", methods=["POST"])
+@login_required
+def bookmark_post(post_id):
+    post = Post.query.get_or_404(post_id)
+    existing = Bookmark.query.filter_by(user_id=current_user.id, post_id=post.id).first()
+    if existing:
+        db.session.delete(existing)
+        db.session.commit()
+        return jsonify({"bookmarked": False})
+    db.session.add(Bookmark(user_id=current_user.id, post_id=post.id))
+    db.session.commit()
+    return jsonify({"bookmarked": True})
+
+
+@app.route("/post/<int:post_id>/not-interested", methods=["POST"])
+@login_required
+def not_interested_post(post_id):
+    """«Не интересно» + обучение ленты по автору и хэштегам."""
+    post = Post.query.get_or_404(post_id)
+    shown = post.repost_of if post.repost_of else post
+    existing = PostFeedback.query.filter_by(user_id=current_user.id, post_id=post.id).first()
+    if not existing:
+        db.session.add(PostFeedback(user_id=current_user.id, post_id=post.id,
+                                    action="not_interested"))
+
+    def bump(kind: str, value: str, amount: int = 1) -> None:
+        if not value:
+            return
+        row = FeedPreference.query.filter_by(user_id=current_user.id,
+                                             kind=kind, value=value[:120]).first()
+        if row:
+            row.weight = (row.weight or 0) + amount
+        else:
+            db.session.add(FeedPreference(user_id=current_user.id, kind=kind,
+                                          value=value[:120], weight=amount))
+
+    bump("author", str(shown.user_id), 2)
+    for tag in re.findall(r"#([A-Za-zА-Яа-яЁё0-9_]{2,40})", shown.content or ""):
+        bump("hashtag", tag.lower(), 1)
+    db.session.commit()
+    return jsonify({"success": True})
+
+
+@app.route("/bookmarks")
+@login_required
+def bookmarks_page():
+    rows = (Bookmark.query.filter_by(user_id=current_user.id)
+            .order_by(Bookmark.created_at.desc()).limit(100).all())
+    posts = [row.post for row in rows if row.post]
+    return render_template("bookmarks.html", posts=posts)
+
+
+@app.route("/trending")
+@login_required
+def trending_page():
+    """Простые тренды: частота хэштегов в постах за 7 дней."""
+    since = datetime.utcnow() - timedelta(days=7)
+    posts = Post.query.filter(Post.created_at >= since).limit(2000).all()
+    counts = defaultdict(int)
+    for post in posts:
+        for tag in re.findall(r"#([A-Za-zА-Яа-яЁё0-9_]{2,40})", post.content or ""):
+            counts[tag.lower()] += 1
+    tags = sorted(counts.items(), key=lambda item: item[1], reverse=True)[:30]
+    return render_template("trending.html", tags=tags)
+
+
+@app.route("/hashtag/<tag>")
+@login_required
+def hashtag_page(tag):
+    tag = re.sub(r"[^A-Za-zА-Яа-яЁё0-9_]", "", tag)[:40]
+    if not tag:
+        abort(404)
+    pattern = f"%#{tag}%"
+    posts = (Post.query.filter(Post.content.ilike(pattern))
+             .order_by(Post.created_at.desc()).limit(50).all())
+    messages = (Message.query.filter(
+        or_(Message.sender_id == current_user.id, Message.receiver_id == current_user.id),
+        Message.is_deleted == False,
+        Message.is_encrypted == False,
+        Message.content.ilike(pattern),
+    ).order_by(Message.created_at.desc()).limit(50).all())
+    return render_template("hashtag.html", tag=tag, posts=posts, messages=messages)
+
+
+@app.route("/post/<int:post_id>/repost", methods=["POST"])
+@login_required
+def repost_post(post_id):
+    original = Post.query.get_or_404(post_id)
+    if original.repost_of_id:
+        original = original.repost_of
+    if original.user_id == current_user.id:
+        flash("Нельзя репостить свой пост", "info")
+        return redirect(request.referrer or url_for("index"))
+    quote = escape_html(request.form.get("content", "").strip())[:1000]
+    repost = Post(user_id=current_user.id, content=quote, repost_of_id=original.id)
+    db.session.add(repost)
+    db.session.commit()
+    if original.user_id != current_user.id:
+        db.session.add(Notification(
+            user_id=original.user_id, from_user_id=current_user.id, type="repost",
+            post_id=original.id, text=f"{current_user.username} сделал(а) репост вашего поста"))
+        db.session.commit()
+    audit("repost", "post", original.id)
+    flash("Репост опубликован", "success")
+    return redirect(request.referrer or url_for("index"))
+
+
+@app.route("/post/<int:post_id>/pin", methods=["POST"])
+@login_required
+def pin_post(post_id):
+    post = Post.query.get_or_404(post_id)
+    if post.user_id != current_user.id:
+        abort(403)
+    if current_user.pinned_post_id == post.id:
+        current_user.pinned_post_id = None
+        flash("Пост откреплён", "info")
+    else:
+        current_user.pinned_post_id = post.id
+        flash("Пост закреплён в профиле", "success")
+    db.session.commit()
+    return redirect(url_for("profile", username=current_user.username))
+
+
+@app.route("/poll/<int:poll_id>/vote", methods=["POST"])
+@login_required
+def vote_poll(poll_id):
+    poll = Poll.query.get_or_404(poll_id)
+    if poll.is_closed():
+        return jsonify({"error": "Опрос завершён"}), 400
+    data = request.get_json(silent=True) or {}
+    option_id = data.get("option_id")
+    option = PollOption.query.filter_by(id=option_id, poll_id=poll.id).first()
+    if not option:
+        return jsonify({"error": "Вариант не найден"}), 404
+    existing = PollVote.query.filter_by(poll_id=poll.id, user_id=current_user.id).all()
+    already = any(v.option_id == option.id for v in existing)
+    if poll.is_multiple:
+        if already:
+            PollVote.query.filter_by(poll_id=poll.id, user_id=current_user.id,
+                                     option_id=option.id).delete()
+        else:
+            db.session.add(PollVote(poll_id=poll.id, option_id=option.id, user_id=current_user.id))
+    else:
+        for vote in existing:
+            db.session.delete(vote)
+        if not already:
+            db.session.add(PollVote(poll_id=poll.id, option_id=option.id, user_id=current_user.id))
+    db.session.commit()
+    return jsonify({"success": True, "results": _poll_results(poll, current_user)})
+
+
+def _poll_results(poll, user) -> dict:
+    voted = set(poll.voted_option_ids(user))
+    return {
+        "total": poll.total_votes,
+        "closed": poll.is_closed(),
+        "options": [{
+            "id": opt.id, "text": opt.text, "votes": opt.votes_count,
+            "percent": round(opt.votes_count * 100 / poll.total_votes) if poll.total_votes else 0,
+            "voted": opt.id in voted,
+        } for opt in poll.options.order_by(PollOption.id).all()],
+    }
+
+
+@app.route("/post/<int:post_id>/react", methods=["POST"])
+@login_required
+def react_post(post_id):
+    post = Post.query.get_or_404(post_id)
+    data = request.get_json(silent=True) or {}
+    emoji = (data.get("emoji") or "").strip()[:8]
+    allowed = {"👍", "❤️", "🔥", "😂", "😮", "😢", "🎉", "👏", "💯", "🤔", "😡", "🥰"}
+    if emoji not in allowed:
+        return jsonify({"error": "Недопустимая реакция"}), 400
+    existing = PostReaction.query.filter_by(post_id=post.id, user_id=current_user.id).first()
+    if existing and existing.reaction == emoji:
+        db.session.delete(existing)
+    elif existing:
+        existing.reaction = emoji
+    else:
+        db.session.add(PostReaction(post_id=post.id, user_id=current_user.id, reaction=emoji))
+    db.session.commit()
+    return jsonify({"success": True, "reactions": _post_reactions(post.id, current_user.id)})
+
+
+def _post_reactions(post_id: int, user_id: int) -> list:
+    rows = PostReaction.query.filter_by(post_id=post_id).all()
+    counts = {}
+    mine = None
+    for row in rows:
+        counts[row.reaction] = counts.get(row.reaction, 0) + 1
+        if row.user_id == user_id:
+            mine = row.reaction
+    return [{"emoji": emoji, "count": count, "mine": emoji == mine}
+            for emoji, count in sorted(counts.items(), key=lambda item: -item[1])]
+
+
+@app.route("/comment/<int:comment_id>/like", methods=["POST"])
+@login_required
+def like_comment(comment_id):
+    comment = Comment.query.get_or_404(comment_id)
+    existing = CommentLike.query.filter_by(comment_id=comment.id, user_id=current_user.id).first()
+    if existing:
+        db.session.delete(existing)
+        liked = False
+    else:
+        db.session.add(CommentLike(comment_id=comment.id, user_id=current_user.id))
+        liked = True
+    db.session.commit()
+    return jsonify({"success": True, "liked": liked,
+                    "count": CommentLike.query.filter_by(comment_id=comment.id).count()})
+
+
 @app.route("/post/<int:post_id>/delete", methods=["POST"])
 @login_required
 def delete_post(post_id):
@@ -4397,18 +6413,62 @@ def profile(username):
     is_blocked = current_user.is_blocked(user) if user.id != current_user.id else False
     page = request.args.get("page", 1, type=int)
     tab = request.args.get("tab", "posts")
-    if is_blocked:
-        posts = []
+    is_own = user.id == current_user.id
+    is_following = current_user.is_following(user) if not is_own else False
+    # Приватный профиль: посты видят только подписчики и владелец
+    is_private_locked = user.is_private and not is_own and not is_following and not current_user.is_admin
+    if is_blocked or is_private_locked:
+        posts = Post.query.filter(db.false()).paginate(page=1, per_page=12, error_out=False)
         videos = []
     else:
         posts = user.posts.order_by(Post.created_at.desc()).paginate(page=page, per_page=12, error_out=False)
         videos = user.posts.filter_by(media_type="video").order_by(Post.created_at.desc()).limit(12).all()
-    is_own = user.id == current_user.id
-    is_following = current_user.is_following(user) if not is_own else False
     permissions = user.check_and_update_permissions() if is_own else None
+    pinned = None
+    if user.pinned_post_id and not is_private_locked and not is_blocked:
+        pinned = db.session.get(Post, user.pinned_post_id)
     return render_template("profile.html", user=user, posts=posts, videos=videos,
                            is_own=is_own, is_following=is_following, is_blocked=is_blocked,
+                           is_private_locked=is_private_locked, pinned=pinned,
                            tab=tab, permissions=permissions)
+
+
+@app.route("/u/<username>/followers")
+@login_required
+def followers_page(username):
+    return _connections_page(username, "followers")
+
+
+@app.route("/u/<username>/following")
+@login_required
+def following_page(username):
+    return _connections_page(username, "following")
+
+
+def _connections_page(username, kind):
+    if not safe_validate_username(username):
+        abort(404)
+    user = User.query.filter(func.lower(User.username) == username.lower()).first_or_404()
+    is_own = user.id == current_user.id
+    is_following = current_user.is_following(user) if not is_own else False
+    is_blocked = current_user.is_blocked(user) if not is_own else False
+    private_locked = user.is_private and not is_own and not is_following and not current_user.is_admin
+    settings = user.get_settings()
+    hidden = (not settings.show_followers) if kind == "followers" else (not settings.show_following)
+    hidden = hidden and not is_own
+
+    q = request.args.get("q", "").strip()[:60]
+    people = []
+    if not private_locked and not hidden and not is_blocked:
+        source = user.followers if kind == "followers" else user.following
+        query = source
+        if q:
+            query = query.filter(or_(User.username.ilike(f"%{q}%"), User.display_name.ilike(f"%{q}%")))
+        people = query.order_by(User.username).limit(200).all()
+
+    return render_template("connections.html", user=user, kind=kind, people=people,
+                           is_own=is_own, private_locked=private_locked, hidden=hidden,
+                           is_blocked=is_blocked, q=q)
 
 
 @app.route("/profile/edit", methods=["GET", "POST"])
@@ -4610,7 +6670,7 @@ def groups():
     my_groups = current_user.groups
     explore = Group.query.filter(~Group.members.any(User.id == current_user.id)).order_by(
         Group.created_at.desc()).limit(20).all()
-    return render_template("groups.html", my_groups=my_groups, explore=explore)
+    return render_template("groups.html", my_groups=my_groups, explore=explore, groups=explore)
 
 
 @app.route("/groups/create", methods=["GET", "POST"])
@@ -4621,7 +6681,7 @@ def create_group():
         name = escape_html(request.form.get("name", "").strip()[:100])
         desc = escape_html(request.form.get("description", "").strip()[:500])
         priv = bool(request.form.get("is_private"))
-        preset_avatar = int(request.form.get("preset_avatar", 1))
+        preset_avatar = request.form.get("preset_avatar", type=int) or 1
         if preset_avatar not in PRESET_GROUP_AVATARS:
             preset_avatar = 1
         base_slug = re.sub(r"[^a-z0-9-]", "", name.lower().replace(" ", "-"))
@@ -4644,8 +6704,8 @@ def group_detail(slug):
     is_member = g.members.filter(User.id == current_user.id).count() > 0
     posts = g.posts.order_by(GroupPost.created_at.desc()).limit(30).all()
     is_owner = g.owner_id == current_user.id
-    return render_template("group_detail.html", group=g, is_member=is_member, posts=posts, is_owner=is_owner,
-                           preset_avatars=PRESET_GROUP_AVATARS)
+    return render_template("group_detail.html", group=g, is_member=is_member, posts=posts,
+                           is_owner=is_owner, preset_avatars=PRESET_GROUP_AVATARS)
 
 
 @app.route("/groups/<slug>/edit", methods=["GET", "POST"])
@@ -4697,20 +6757,87 @@ def leave_group(slug):
     return redirect(url_for("group_detail", slug=slug))
 
 
+def _list_backups():
+    """Список резервных копий в instance/ (для админ-панели)."""
+    backups = []
+    try:
+        for name in os.listdir(instance_dir):
+            if not name.lower().endswith(('.db', '.sql')):
+                continue
+            if name == 'kildear.db':
+                continue
+            path = os.path.join(instance_dir, name)
+            if not os.path.isfile(path):
+                continue
+            stat = os.stat(path)
+            backups.append({
+                "filename": name,
+                "size_mb": round(stat.st_size / (1024 * 1024), 2),
+                "type": 'postgres' if name.endswith('.sql') else 'sqlite',
+                "created": datetime.fromtimestamp(stat.st_mtime),
+            })
+    except OSError as exc:
+        logger.warning("Не удалось прочитать список бэкапов: %s", exc)
+    backups.sort(key=lambda b: b["created"], reverse=True)
+    return backups
+
+
 @app.route("/admin/database")
 @login_required
 @admin_required
 def admin_database():
     inspector = db.inspect(db.engine)
     tables = inspector.get_table_names()
-    db_size = None
-    if is_render:
+    db_info = {"type": "sqlite", "size_mb": 0, "modified": None}
+    if SQLALCHEMY_DATABASE_URI.startswith('sqlite'):
+        db_path = SQLALCHEMY_DATABASE_URI.replace('sqlite:///', '')
+        if os.path.exists(db_path):
+            stat = os.stat(db_path)
+            db_info = {"type": "sqlite", "size_mb": round(stat.st_size / (1024 * 1024), 2),
+                       "modified": datetime.fromtimestamp(stat.st_mtime)}
+    else:
+        db_info["type"] = "postgresql"
         try:
             result = db.session.execute(text("SELECT pg_database_size(current_database())"))
-            db_size = result.scalar()
-        except:
-            pass
-    return render_template("admin/database.html", tables=tables, db_size=db_size)
+            size = result.scalar()
+            if size:
+                db_info["size_mb"] = round(size / (1024 * 1024), 2)
+            db_info["modified"] = datetime.utcnow()
+        except Exception:
+            db.session.rollback()
+    return render_template("admin/database.html", tables=tables, db_info=db_info,
+                           backups=_list_backups())
+
+
+@app.route("/admin/upload-backup", methods=["POST"])
+@login_required
+@admin_required
+def admin_upload_backup():
+    """Загрузка .db-файла и восстановление SQLite-базы из него."""
+    file = request.files.get('backup_file')
+    if not file or not file.filename:
+        flash("Файл не выбран", "error")
+        return redirect(url_for('admin_database'))
+    if not file.filename.lower().endswith('.db'):
+        flash("Поддерживаются только файлы .db", "error")
+        return redirect(url_for('admin_database'))
+    if SQLALCHEMY_DATABASE_URI.startswith('sqlite'):
+        db_path = SQLALCHEMY_DATABASE_URI.replace('sqlite:///', '')
+        try:
+            if os.path.exists(db_path):
+                import shutil
+                backup_name = f"auto_backup_before_restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+                shutil.copy2(db_path, os.path.join(instance_dir, backup_name))
+            db.session.remove()
+            db.engine.dispose()
+            file.save(db_path)
+            flash("База данных восстановлена. Перезагрузите страницу.", "success")
+        except Exception as exc:
+            logger.error("Ошибка восстановления БД: %s", exc)
+            flash("Не удалось восстановить базу данных", "error")
+    else:
+        flash("Для PostgreSQL восстановление из .db-файла недоступно", "warning")
+    return redirect(url_for('admin_database'))
 
 
 @app.route("/groups/<slug>/post", methods=["POST"])
@@ -4720,10 +6847,14 @@ def group_post(slug):
     g = Group.query.filter_by(slug=slug).first_or_404()
     if not g.members.filter(User.id == current_user.id).count():
         abort(403)
-    content = escape_html(request.form.get("content", "").strip())
-    media_file = request.files.get("media")
+    content = escape_html(request.form.get("content", "").strip())[:5000]
+    media_file = (request.files.get("media") or request.files.get("image")
+                  or request.files.get("video"))
     media_url = ""
     media_type = "text"
+    if media_file and media_file.filename and not ALLOW_MEDIA:
+        flash("Загрузка фото и видео отключена: хранилище только для сообщений", "info")
+        return redirect(request.referrer or url_for("index"))
     if media_file and media_file.filename:
         safe_filename = sanitize_filename(media_file.filename)
         if safe_filename:
@@ -4734,6 +6865,12 @@ def group_post(slug):
             elif ext in ALLOWED_IMAGE:
                 media_url = compress_and_save_image(media_file, "group_images", max_size_mb=0.5) or ""
                 media_type = "image" if media_url else "text"
+    if not content and not media_url:
+        flash("Пост не может быть пустым", "error")
+        return redirect(url_for("group_detail", slug=slug))
+    if content and is_spam(content):
+        flash("Пост похож на спам и не был опубликован", "error")
+        return redirect(url_for("group_detail", slug=slug))
     p = GroupPost(group_id=g.id, user_id=current_user.id, content=content, media_url=media_url or "",
                   media_type=media_type)
     db.session.add(p)
@@ -4769,7 +6906,8 @@ def channels():
     my_channels = current_user.subscribed_channels
     explore = Channel.query.filter(~Channel.subscribers.any(User.id == current_user.id)).order_by(
         Channel.created_at.desc()).limit(20).all()
-    return render_template("channels.html", my_channels=my_channels, explore=explore)
+    return render_template("channels.html", my_channels=my_channels, explore=explore,
+                           channels=explore, subscribed=my_channels)
 
 
 @app.route("/channels/create", methods=["GET", "POST"])
@@ -4779,7 +6917,7 @@ def create_channel():
     if request.method == "POST":
         name = escape_html(request.form.get("name", "").strip()[:100])
         desc = escape_html(request.form.get("description", "").strip()[:500])
-        preset_avatar = int(request.form.get("preset_avatar", 1))
+        preset_avatar = request.form.get("preset_avatar", type=int) or 1
         if preset_avatar not in PRESET_CHANNEL_AVATARS:
             preset_avatar = 1
         base_slug = re.sub(r"[^a-z0-9-]", "", name.lower().replace(" ", "-"))
@@ -4801,8 +6939,8 @@ def channel_detail(slug):
     is_sub = c.subscribers.filter(User.id == current_user.id).count() > 0
     posts = c.posts.order_by(ChannelPost.created_at.desc()).limit(30).all()
     is_own = c.owner_id == current_user.id
-    return render_template("channel_detail.html", channel=c, is_subscribed=is_sub, posts=posts, is_own=is_own,
-                           preset_avatars=PRESET_CHANNEL_AVATARS)
+    return render_template("channel_detail.html", channel=c, is_subscribed=is_sub, posts=posts,
+                           is_own=is_own, preset_avatars=PRESET_CHANNEL_AVATARS)
 
 
 @app.route("/channels/<slug>/edit", methods=["GET", "POST"])
@@ -4851,10 +6989,14 @@ def channel_publish(slug):
     c = Channel.query.filter_by(slug=slug).first_or_404()
     if c.owner_id != current_user.id:
         abort(403)
-    content = escape_html(request.form.get("content", "").strip())
-    media_file = request.files.get("media")
+    content = escape_html(request.form.get("content", "").strip())[:5000]
+    media_file = (request.files.get("media") or request.files.get("image")
+                  or request.files.get("video"))
     media_url = ""
     media_type = "text"
+    if media_file and media_file.filename and not ALLOW_MEDIA:
+        flash("Загрузка фото и видео отключена: хранилище только для сообщений", "info")
+        return redirect(request.referrer or url_for("index"))
     if media_file and media_file.filename:
         safe_filename = sanitize_filename(media_file.filename)
         if safe_filename:
@@ -4865,6 +7007,12 @@ def channel_publish(slug):
             elif ext in ALLOWED_IMAGE:
                 media_url = compress_and_save_image(media_file, "channel_images", max_size_mb=0.5) or ""
                 media_type = "image" if media_url else "text"
+    if not content and not media_url:
+        flash("Пост не может быть пустым", "error")
+        return redirect(url_for("channel_detail", slug=slug))
+    if content and is_spam(content):
+        flash("Пост похож на спам и не был опубликован", "error")
+        return redirect(url_for("channel_detail", slug=slug))
     p = ChannelPost(channel_id=c.id, content=content, media_url=media_url or "", media_type=media_type)
     db.session.add(p)
     db.session.commit()
@@ -4885,6 +7033,265 @@ def channel_publish(slug):
     db.session.commit()
     flash("Пост опубликован в канале!", "success")
     return redirect(url_for("channel_detail", slug=slug))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  Боты: панель, создание, API
+# ──────────────────────────────────────────────────────────────────────────────
+
+BOT_COMMAND_PRESETS = [
+    {"command": "start", "description": "Запуск бота"},
+]
+
+
+@app.route("/bots")
+@login_required
+def bots_page():
+    bots = User.query.filter_by(is_bot=True, bot_owner_id=current_user.id).order_by(User.created_at.desc()).all()
+    return render_template("bots.html", bots=bots)
+
+
+@app.route("/bots/create", methods=["GET", "POST"])
+@login_required
+@limiter.limit("20 per hour")
+def bots_create():
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        name = escape_html((data.get("name") or "").strip())[:60]
+        description = escape_html((data.get("description") or "").strip())[:500]
+        welcome = escape_html((data.get("welcome") or "").strip())[:1000]
+        commands = data.get("commands") or []
+        webhook_url = (data.get("webhook_url") or "").strip()
+        webhook_secret = (data.get("webhook_secret") or "").strip()
+        preset_avatar = data.get("preset_avatar") or 1
+
+        if len(name) < 2:
+            return jsonify({"error": "Название бота слишком короткое"}), 400
+        if webhook_url and not is_safe_webhook_url(webhook_url):
+            return jsonify({"error": "Вебхук должен начинаться с http:// или https://"}), 400
+
+        # Юзернейм выбирает владелец; /start — единственная базовая команда
+        raw_username = (data.get("username") or "").strip().lstrip("@").lower()
+        if not raw_username:
+            raw_username = re.sub(r"[^a-z0-9_]", "", name.lower().replace(" ", "_"))
+        if not re.fullmatch(r"[a-z0-9_]{3,30}", raw_username):
+            return jsonify({"error": "Юзернейм: 3–30 символов, латиница, цифры и _"}), 400
+        if User.query.filter(func.lower(User.username) == raw_username).first():
+            return jsonify({"error": "Этот юзернейм уже занят"}), 409
+        username = raw_username
+
+        base_commands = [{"command": "start", "description": "Запуск бота"}]
+        for item in (commands or [])[:20]:
+            try:
+                cmd = re.sub(r"[^a-zA-Z0-9_]", "", str(item.get("command", "")))[:30]
+                if not cmd or cmd == "start":
+                    continue
+                base_commands.append({"command": cmd,
+                                      "description": str(item.get("description", ""))[:80]})
+            except Exception:
+                continue
+
+        token = generate_bot_token()
+        bot = User(username=username, email=f"{username}@bots.kildear.local",
+                   display_name=name, bio=description, is_bot=True,
+                   bot_owner_id=current_user.id, bot_token_hash=_hash_bot_token(token),
+                   bot_webhook_url=webhook_url[:300], bot_webhook_secret=webhook_secret[:64],
+                   bot_commands=json.dumps(base_commands[:20], ensure_ascii=False),
+                   bot_welcome=welcome, bot_enabled=True,
+                   preset_avatar=int(preset_avatar) if str(preset_avatar).isdigit() else 1)
+        bot.set_password(secrets.token_urlsafe(24))
+        db.session.add(bot)
+        db.session.commit()
+        audit("bot_create", "bot", bot.id, bot.username)
+        return jsonify({"success": True, "token": token, "bot": bot_public(bot),
+                        "url": url_for("bot_manage", bot_id=bot.id)})
+
+    return render_template("bot_create.html", presets=BOT_COMMAND_PRESETS)
+
+
+@app.route("/bots/<int:bot_id>")
+@login_required
+def bot_manage(bot_id):
+    bot = User.query.get_or_404(bot_id)
+    if not bot.is_bot:
+        abort(404)
+    if bot.bot_owner_id != current_user.id and not current_user.is_admin:
+        abort(403)
+    updates = (BotUpdate.query.filter_by(bot_id=bot.id)
+               .order_by(BotUpdate.created_at.desc()).limit(20).all())
+    return render_template("bot_manage.html", bot=bot, commands=bot_commands_list(bot),
+                           presets=BOT_COMMAND_PRESETS, updates=updates)
+
+
+@app.route("/bots/<int:bot_id>/edit", methods=["POST"])
+@login_required
+def bot_edit(bot_id):
+    bot = User.query.get_or_404(bot_id)
+    if not bot.is_bot:
+        abort(404)
+    if bot.bot_owner_id != current_user.id and not current_user.is_admin:
+        abort(403)
+
+    is_json = request.is_json
+    data = request.get_json(silent=True) if is_json else request.form
+    bot.display_name = escape_html((data.get("name") or bot.display_name)[:60])
+    bot.bio = escape_html((data.get("description") or bot.bio or "")[:500])
+    bot.bot_welcome = escape_html((data.get("welcome") or bot.bot_welcome or "")[:1000])
+    webhook_url = (data.get("webhook_url") or "").strip()
+    if webhook_url and not is_safe_webhook_url(webhook_url):
+        if is_json:
+            return jsonify({"error": "Некорректный URL вебхука"}), 400
+        flash("Некорректный URL вебхука", "error")
+        return redirect(url_for("bot_manage", bot_id=bot.id))
+    bot.bot_webhook_url = webhook_url[:300]
+    if data.get("webhook_secret") is not None:
+        bot.bot_webhook_secret = (data.get("webhook_secret") or "")[:64]
+    if data.get("commands") is not None:
+        commands = data.get("commands")
+        if isinstance(commands, str):
+            try:
+                commands = json.loads(commands)
+            except Exception:
+                commands = []
+        bot.bot_commands = json.dumps(commands[:20], ensure_ascii=False)
+    if data.get("enabled") is not None:
+        bot.bot_enabled = bool(data.get("enabled"))
+    preset_avatar = data.get("preset_avatar")
+    if preset_avatar and str(preset_avatar).isdigit() and 1 <= int(preset_avatar) <= 10:
+        bot.set_preset_avatar(int(preset_avatar))
+    db.session.commit()
+    audit("bot_edit", "bot", bot.id, bot.username)
+
+    if is_json:
+        return jsonify({"success": True, "bot": bot_public(bot)})
+    flash("Настройки бота сохранены", "success")
+    return redirect(url_for("bot_manage", bot_id=bot.id))
+
+
+@app.route("/bots/<int:bot_id>/token", methods=["POST"])
+@login_required
+def bot_rotate_token(bot_id):
+    bot = User.query.get_or_404(bot_id)
+    if not bot.is_bot or (bot.bot_owner_id != current_user.id and not current_user.is_admin):
+        abort(403)
+    token = generate_bot_token()
+    bot.bot_token_hash = _hash_bot_token(token)
+    db.session.commit()
+    audit("bot_token_rotate", "bot", bot.id, bot.username)
+    return jsonify({"success": True, "token": token})
+
+
+@app.route("/bots/<int:bot_id>/delete", methods=["POST"])
+@login_required
+def bot_delete(bot_id):
+    bot = User.query.get_or_404(bot_id)
+    if not bot.is_bot or (bot.bot_owner_id != current_user.id and not current_user.is_admin):
+        abort(403)
+    username = bot.username
+    Message.query.filter(or_(Message.sender_id == bot.id, Message.receiver_id == bot.id)).delete()
+    BotUpdate.query.filter_by(bot_id=bot.id).delete()
+    db.session.delete(bot)
+    db.session.commit()
+    audit("bot_delete", "bot", bot_id, username)
+    flash(f"Бот @{username} удалён", "info")
+    return redirect(url_for("bots_page"))
+
+
+# ── Bot API ──────────────────────────────────────────────────────────────────
+
+def _bot_api_error(message: str, status: int = 400):
+    return jsonify({"ok": False, "error": message}), status
+
+
+@app.route("/api/bot/me")
+def bot_api_me():
+    bot = bot_auth_bot()
+    if not bot:
+        return _bot_api_error("Неверный токен бота", 401)
+    return jsonify({"ok": True, "bot": bot_public(bot), "enabled": bool(bot.bot_enabled)})
+
+
+@app.route("/api/bot/sendMessage", methods=["POST"])
+def bot_api_send_message():
+    bot = bot_auth_bot()
+    if not bot:
+        return _bot_api_error("Неверный токен бота", 401)
+    if not bot.bot_enabled:
+        return _bot_api_error("Бот отключён", 403)
+    data = request.get_json(silent=True) or {}
+    text = escape_html((data.get("text") or "").strip())[:4000]
+    target = data.get("chat_id") or data.get("username")
+    if not text or not target:
+        return _bot_api_error("Нужны chat_id (или username) и text")
+    if isinstance(target, str) and not str(target).isdigit():
+        user = User.query.filter(func.lower(User.username) == str(target).lower().lstrip("@")).first()
+    else:
+        user = db.session.get(User, int(target))
+    if not user or user.is_bot:
+        return _bot_api_error("Получатель не найден", 404)
+    if user.id != bot.bot_owner_id:
+        talked = Message.query.filter_by(sender_id=user.id, receiver_id=bot.id).first()
+        if not talked:
+            return _bot_api_error("Пользователь ещё не писал боту", 403)
+    msg = bot_reply(bot, user, text)
+    return jsonify({"ok": True, "message_id": msg.id})
+
+
+@app.route("/api/bot/setWebhook", methods=["POST"])
+def bot_api_set_webhook():
+    bot = bot_auth_bot()
+    if not bot:
+        return _bot_api_error("Неверный токен бота", 401)
+    data = request.get_json(silent=True) or {}
+    url = (data.get("url") or "").strip()
+    if url and not is_safe_webhook_url(url):
+        return _bot_api_error("URL должен начинаться с http:// или https://")
+    bot.bot_webhook_url = url[:300]
+    if data.get("secret") is not None:
+        bot.bot_webhook_secret = str(data.get("secret"))[:64]
+    db.session.commit()
+    return jsonify({"ok": True, "webhook": bot.bot_webhook_url})
+
+
+@app.route("/api/bot/setCommands", methods=["POST"])
+def bot_api_set_commands():
+    bot = bot_auth_bot()
+    if not bot:
+        return _bot_api_error("Неверный токен бота", 401)
+    data = request.get_json(silent=True) or {}
+    commands = data.get("commands") or []
+    if not isinstance(commands, list):
+        return _bot_api_error("commands должен быть списком")
+    bot.bot_commands = json.dumps(commands[:20], ensure_ascii=False)
+    db.session.commit()
+    return jsonify({"ok": True, "commands": commands[:20]})
+
+
+@app.route("/api/bot/getUpdates")
+def bot_api_get_updates():
+    bot = bot_auth_bot()
+    if not bot:
+        return _bot_api_error("Неверный токен бота", 401)
+    rows = (BotUpdate.query.filter_by(bot_id=bot.id, is_delivered=False)
+            .order_by(BotUpdate.id.asc()).limit(100).all())
+    updates = []
+    for row in rows:
+        try:
+            updates.append({"update_id": row.id, "update": json.loads(row.payload)})
+        except Exception:
+            continue
+        row.is_delivered = True
+    db.session.commit()
+    return jsonify({"ok": True, "updates": updates})
+
+
+@app.route("/api/bots/<username>")
+@login_required
+def api_bot_public(username):
+    bot = User.query.filter(func.lower(User.username) == username.lower(), User.is_bot == True).first()
+    if not bot:
+        abort(404)
+    return jsonify(bot_public(bot))
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -4969,52 +7376,54 @@ def share_post(post_id):
 @app.route("/achievements")
 @login_required
 def achievements():
-    all_achievements = [
-        {"id": "first_post", "name": "First Post", "description": "Create your first post", "icon": "📝"},
-        {"id": "popular_post", "name": "Popular Post", "description": "Get 100 likes on a single post", "icon": "❤️"},
-        {"id": "100_followers", "name": "Growing Star", "description": "Reach 100 followers", "icon": "⭐"},
-        {"id": "1000_followers", "name": "Influencer", "description": "Reach 1000 followers", "icon": "🏆"},
-        {"id": "5000_followers", "name": "Superstar", "description": "Reach 5000 followers", "icon": "👑"},
-        {"id": "group_member", "name": "Team Player", "description": "Join a group", "icon": "👥"},
-        {"id": "channel_subscriber", "name": "Channel Surfer", "description": "Subscribe to a channel", "icon": "📢"},
-        {"id": "message_sent", "name": "Social Butterfly", "description": "Send 50 messages", "icon": "💬"},
-        {"id": "photo_sent", "name": "Photographer", "description": "Send 10 photos", "icon": "📷"},
-    ]
-    user_achievements = {a.achievement_type for a in current_user.achievements}
-    post_count = current_user.post_count
-    follower_count = current_user.follower_count
-    groups_count = current_user.groups.count()
-    channels_count = current_user.subscribed_channels.count()
-    messages_sent = Message.query.filter_by(sender_id=current_user.id).count()
-    max_likes = db.session.query(func.max(Post.like_count)).filter_by(user_id=current_user.id).scalar() or 0
-    # Считаем отправленные фото
-    photos_sent = Message.query.filter_by(sender_id=current_user.id).filter(Message.media_url.isnot(None)).count()
-    new_achievements = []
-    if post_count >= 1 and "first_post" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="first_post"))
-    if max_likes >= 100 and "popular_post" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="popular_post"))
-    if follower_count >= 100 and "100_followers" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="100_followers"))
-    if follower_count >= 1000 and "1000_followers" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="1000_followers"))
-    if follower_count >= 5000 and "5000_followers" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="5000_followers"))
-    if groups_count >= 1 and "group_member" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="group_member"))
-    if channels_count >= 1 and "channel_subscriber" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="channel_subscriber"))
-    if messages_sent >= 50 and "message_sent" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="message_sent"))
-    if photos_sent >= 10 and "photo_sent" not in user_achievements:
-        new_achievements.append(UserAchievement(user_id=current_user.id, achievement_type="photo_sent"))
-    if new_achievements:
-        for ach in new_achievements:
-            db.session.add(ach)
+    progress, new_types = evaluate_achievements(current_user)
+    earned = (UserAchievement.query.filter_by(user_id=current_user.id)
+              .order_by(UserAchievement.achieved_at.desc()).all())
+    return render_template("achievements.html", achievements=earned, progress=progress,
+                           new_achievements=new_types)
+
+
+@app.route("/api/achievements/check")
+@login_required
+def achievements_check():
+    _progress, new_types = evaluate_achievements(current_user)
+    return jsonify({"new_achievements": new_types, "success": True})
+
+
+def evaluate_achievements(user):
+    """Считает прогресс и выдаёт новые достижения. Возвращает (progress, new_types)."""
+    follower_count = user.follower_count
+    post_count = user.post_count
+    likes_received = sum(p.like_count for p in user.posts.limit(500).all())
+    calls_count = Call.query.filter(
+        or_(Call.caller_id == user.id, Call.callee_id == user.id),
+        Call.status == 'completed'
+    ).count()
+    voice_count = VoiceMessage.query.filter_by(sender_id=user.id).count()
+    leader_current = 0
+    for group in Group.query.filter_by(owner_id=user.id).all():
+        if group.member_count >= 500:
+            leader_current = 1
+            break
+
+    progress = {
+        "popular": {"current": follower_count, "required": 1000},
+        "writer": {"current": post_count, "required": 100},
+        "favorite": {"current": likes_received, "required": 1000},
+        "leader": {"current": leader_current, "required": 1},
+        "talker": {"current": calls_count, "required": 100},
+        "voice": {"current": voice_count, "required": 50},
+    }
+
+    earned_types = {a.achievement_type for a in
+                    UserAchievement.query.filter_by(user_id=user.id).all()}
+    new_types = [name for name, p in progress.items()
+                 if p["current"] >= p["required"] and name not in earned_types]
+    if new_types:
+        for name in new_types:
+            db.session.add(UserAchievement(user_id=user.id, achievement_type=name))
         db.session.commit()
-    earned_count = len(user_achievements) + len(new_achievements)
-    total_count = len(all_achievements)
-    return render_template("achievements.html", achievements=all_achievements, earned=earned_count, total=total_count)
+    return progress, new_types
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -5060,9 +7469,16 @@ def handle_disconnect():
 @socketio.on("join_chat")
 def on_join(data):
     room = data.get("room")
-    if room:
-        join_room(room)
-        emit("status", {"msg": "joined"}, room=room)
+    if not room or not current_user.is_authenticated:
+        return
+    # Разрешаем только свои комнаты: user_<id> и пары <id1>_<id2> с участием пользователя
+    uid = str(current_user.id)
+    allowed = room == f"user_{uid}" or (room.count("_") == 1 and uid in room.split("_"))
+    if not allowed:
+        logger.warning("Socket join_chat denied: user=%s room=%s", uid, room)
+        return
+    join_room(room)
+    emit("status", {"msg": "joined"}, room=room)
 
 
 @socketio.on("leave_chat")
@@ -5144,9 +7560,44 @@ def on_webrtc_answer(data):
 @socketio.on("webrtc_ice_candidate")
 def on_webrtc_ice_candidate(data):
     room = data.get("room")
-    if room:
+    if room and current_user.is_authenticated:
         emit("webrtc_ice_candidate", {"candidate": data.get("candidate"), "from": current_user.id}, room=room,
              include_self=False)
+
+
+@socketio.on("call_signal")
+def on_call_signal(data):
+    """Пересылка SDP/ICE между участниками звонка (работает с любой страницы)."""
+    if not current_user.is_authenticated:
+        return
+    try:
+        call_id = int(data.get("call_id"))
+    except (TypeError, ValueError):
+        return
+    call = db.session.get(Call, call_id)
+    if not call or current_user.id not in (call.caller_id, call.callee_id):
+        return
+    target_id = call.callee_id if current_user.id == call.caller_id else call.caller_id
+    socketio.emit("call_signal", {
+        "call_id": call.id,
+        "from": current_user.id,
+        "payload": data.get("payload"),
+    }, room=f"user_{target_id}")
+
+
+def cleanup_stale_calls():
+    """Помечает зависшие звонки (ringing > 60 c) как пропущенные."""
+    threshold = datetime.utcnow() - timedelta(seconds=60)
+    stale = Call.query.filter(Call.status == 'ringing', Call.started_at <= threshold).all()
+    for call in stale:
+        call.status = 'missed'
+        call.ended_at = datetime.utcnow()
+        db.session.add(Notification(
+            user_id=call.callee_id, from_user_id=call.caller_id, type='missed_call',
+            call_id=call.id, text='Пропущенный звонок'))
+    if stale:
+        db.session.commit()
+        logger.info("Помечено пропущенных звонков: %s", len(stale))
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -5155,11 +7606,18 @@ def on_webrtc_ice_candidate(data):
 
 def start_background_tasks():
     import threading
+
     def cleanup_task():
         while True:
-            time.sleep(3600)
+            time.sleep(600)
             with app.app_context():
-                cleanup_expired_posts()
+                try:
+                    cleanup_expired_posts()
+                    cleanup_stale_calls()
+                    cleanup_old_data()
+                except Exception as exc:  # pragma: no cover
+                    db.session.rollback()
+                    logger.warning("Фоновая очистка: %s", exc)
 
     thread = threading.Thread(target=cleanup_task, daemon=True)
     thread.start()
@@ -5169,6 +7627,15 @@ def start_background_tasks():
 # ──────────────────────────────────────────────────────────────────────────────
 #  Error Handlers
 # ──────────────────────────────────────────────────────────────────────────────
+
+@app.errorhandler(400)
+def bad_request(e):
+    description = getattr(e, 'description', None) or "Некорректный запрос."
+    if 'csrf' in str(description).lower():
+        description = ("Сессия устарела или форма отправлена без CSRF-токена. "
+                       "Обновите страницу и попробуйте снова.")
+    return render_template("error.html", code=400, msg=description), 400
+
 
 @app.errorhandler(404)
 def not_found(e):
@@ -5192,7 +7659,11 @@ def too_large(e):
 
 @app.errorhandler(500)
 def server_error(e):
-    logger.error(f"Server error: {e}")
+    logger.exception("Server error: %s", e)
+    try:
+        db.session.rollback()
+    except Exception:
+        pass
     return render_template("error.html", code=500, msg="Internal server error."), 500
 
 
@@ -5202,8 +7673,14 @@ def server_error(e):
 
 @app.route("/static/uploads/<path:filename>")
 def uploaded_file(filename):
-    safe_filename = os.path.basename(filename)
-    return send_from_directory(app.config["UPLOAD_FOLDER"], safe_filename)
+    """Отдача загруженных файлов (включая подпапки avatars/, chat_images/ и т.д.)."""
+    try:
+        file_path = safe_path_join(app.config["UPLOAD_FOLDER"], *filename.split('/'))
+    except ValueError:
+        abort(404)
+    if not os.path.exists(file_path):
+        abort(404)
+    return send_from_directory(os.path.dirname(file_path), os.path.basename(file_path))
 
 
 @app.route("/uploads/<path:subfolder>/<path:filename>")
@@ -5228,55 +7705,102 @@ def serve_upload(subfolder, filename):
 # ──────────────────────────────────────────────────────────────────────────────
 
 def create_admin_user():
+    """Создаёт администратора при первом запуске.
+
+    Пароль берётся из ADMIN_PASSWORD. Если переменная не задана, генерируется
+    случайный пароль и сохраняется в instance/admin_password.txt (права 600),
+    чтобы его не приходилось искать в логах.
+    """
     try:
         admin = User.query.filter_by(username='admin').first()
-        if not admin:
-            admin_password = os.environ.get('ADMIN_PASSWORD', secrets.token_urlsafe(12))
-            admin = User(username='admin', email='admin@kildear.com', display_name='Administrator',
-                         is_admin=True, is_verified=True, preset_avatar=1)
-            admin.set_password(admin_password)
-            db.session.add(admin)
-            db.session.commit()
-            logger.info("✅ Администратор создан")
-            logger.info(f"   👤 Username: admin")
-            logger.info(f"   🔑 Password: {admin_password}")
-            logger.info("   ⚠️  Смените пароль после первого входа!")
+        if admin:
+            logger.info("Администратор уже существует")
+            return
+        admin_password = os.environ.get('ADMIN_PASSWORD', '').strip()
+        generated = False
+        if not admin_password:
+            admin_password = secrets.token_urlsafe(12)
+            generated = True
+        admin = User(username='admin', email='admin@kildear.com', display_name='Administrator',
+                     is_admin=True, is_verified=True, preset_avatar=1, email_verified=True)
+        admin.set_password(admin_password)
+        db.session.add(admin)
+        db.session.commit()
+        if generated:
+            creds_path = os.path.join(instance_dir, 'admin_password.txt')
+            try:
+                with open(creds_path, 'w', encoding='utf-8') as fh:
+                    fh.write(f"username: admin\npassword: {admin_password}\n")
+                try:
+                    os.chmod(creds_path, 0o600)
+                except OSError:
+                    pass
+                logger.warning("Создан администратор admin. Пароль сохранён в %s", creds_path)
+            except OSError:
+                logger.warning("Создан администратор admin, пароль: %s (смените его!)", admin_password)
         else:
-            logger.info("✅ Администратор уже существует")
+            logger.info("Создан администратор admin с паролем из ADMIN_PASSWORD")
     except Exception as e:
-        logger.error(f"❌ Ошибка при создании администратора: {e}")
+        logger.error(f"Ошибка при создании администратора: {e}")
+        db.session.rollback()
 
 
 @app.route('/create-new-admin')
 def create_new_admin():
-    secret = request.args.get('secret')
-    if secret != 'CREATE_ADMIN_123':
-        return "Access denied", 403
+    """Отключено: раньше по фиксированному секрету создавался админ с известным паролем."""
+    abort(404)
 
-    from werkzeug.security import generate_password_hash
 
-    existing = User.query.filter_by(username='new_admin').first()
-    if existing:
-        existing.is_admin = True
-        existing.is_banned = False
-        existing.password_hash = generate_password_hash('NewAdmin123!', method='pbkdf2:sha256')
+def unescape_legacy_content():
+    """Одноразово раскодирует текст, сохранённый старыми версиями через escape_html.
+
+    Раньше HTML-сущности писались в БД, из-за чего в интерфейсе было видно
+    «&lt;» вместо «<». Новые записи хранятся как есть, старые — чиним здесь.
+    """
+    marker = os.path.join(instance_dir, '.content_unescaped')
+    if os.path.exists(marker):
+        return
+    targets = {
+        'post': ['content'],
+        'comment': ['content'],
+        'message': ['content'],
+        'group_post': ['content'],
+        'channel_post': ['content'],
+        'user': ['display_name', 'bio', 'website', 'location'],
+        'group': ['name', 'description'],
+        'channel': ['name', 'description'],
+        'notification': ['text'],
+        'report': ['description'],
+        'info_banner': ['title', 'content'],
+        'admin_application': ['contacts', 'about', 'experience'],
+        'verification_request': ['reason'],
+        'spam_pattern': ['pattern'],
+    }
+    replacements = [
+        ('&amp;', '&'), ('&lt;', '<'), ('&gt;', '>'),
+        ('&quot;', '"'), ('&#39;', "'"), ('&#x27;', "'"),
+    ]
+    try:
+        inspector = db.inspect(db.engine)
+        existing = set(inspector.get_table_names())
+        for table, columns in targets.items():
+            if table not in existing:
+                continue
+            for column in columns:
+                expr = f'"{column}"' if table == 'user' else column
+                # Два прохода — на случай двойного экранирования (&amp;lt;)
+                for _round in range(2):
+                    for old, new in replacements:
+                        db.session.execute(
+                            text(f'UPDATE "{table}" SET {expr} = REPLACE({expr}, :old, :new)'),
+                            {"old": old, "new": new},
+                        )
         db.session.commit()
-        return "✅ Admin updated! Login: new_admin, Password: NewAdmin123!"
-
-    new_admin = User(
-        username='new_admin',
-        email='new_admin@kildear.com',
-        display_name='New Administrator',
-        is_admin=True,
-        is_verified=True,
-        is_banned=False,
-        preset_avatar=1
-    )
-    new_admin.set_password('NewAdmin123!')
-    db.session.add(new_admin)
-    db.session.commit()
-
-    return "✅ New admin created! Login: new_admin, Password: NewAdmin123!"
+        with open(marker, 'w', encoding='utf-8') as fh:
+            fh.write(datetime.utcnow().isoformat())
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning("Не удалось раскодировать старый текст: %s", exc)
 
 
 def run_migrations():
@@ -5326,12 +7850,54 @@ def run_migrations():
                     db.session.execute(text('ALTER TABLE user ADD COLUMN public_key TEXT'))
                     db.session.execute(text('ALTER TABLE user ADD COLUMN encrypted_private_key TEXT'))
                 logger.info("➕ Добавлены колонки public_key, encrypted_private_key в user")
+            # Роли куратора и разработчика
+            for column in ('is_curator', 'is_developer'):
+                if column not in columns:
+                    default = 'FALSE' if is_render else '0'
+                    db.session.execute(text(f'ALTER TABLE user ADD COLUMN {column} BOOLEAN DEFAULT {default}'))
+                    logger.info("➕ Добавлена колонка %s в user", column)
+
+        if 'post' in tables:
+            columns = [col['name'] for col in inspector.get_columns('post')]
+            if 'is_edited' not in columns:
+                default = 'FALSE' if is_render else '0'
+                db.session.execute(text(f'ALTER TABLE post ADD COLUMN is_edited BOOLEAN DEFAULT {default}'))
+                logger.info("➕ Добавлена колонка is_edited в post")
 
         db.session.commit()
         logger.info("🎉 Миграция базы данных завершена успешно!")
+        ensure_missing_columns()
     except Exception as e:
         logger.error(f"❌ Ошибка при миграции: {e}")
         db.session.rollback()
+
+
+def ensure_missing_columns():
+    """Добавляет колонки, которых не хватает в существующей БД (эволюция моделей)."""
+    from sqlalchemy import inspect as sa_inspect
+    inspector = sa_inspect(db.engine)
+    existing_tables = set(inspector.get_table_names())
+    dialect = db.engine.dialect
+    added = 0
+    for table in db.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        have = {col['name'] for col in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in have or column.primary_key:
+                continue
+            try:
+                col_type = column.type.compile(dialect=dialect)
+                db.session.execute(text(
+                    f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {col_type}'))
+                db.session.commit()
+                added += 1
+                logger.info("➕ Добавлена колонка %s.%s", table.name, column.name)
+            except Exception as exc:
+                db.session.rollback()
+                logger.warning("Не удалось добавить %s.%s: %s", table.name, column.name, exc)
+    if added:
+        logger.info("Добавлено колонок: %s", added)
 
 
 def init_app():
@@ -5340,6 +7906,13 @@ def init_app():
             db.create_all()
             logger.info("✅ Базовые таблицы созданы")
             run_migrations()
+            ensure_indexes()
+            try:
+                kildear_pro.pro_init()
+            except Exception as pro_exc:  # pragma: no cover
+                logger.warning("Kildear PRO init: %s", pro_exc)
+            clear_missing_media_refs()
+            unescape_legacy_content()
             ensure_upload_folders()
             test_file = os.path.join(app.config['UPLOAD_FOLDER'], 'test.txt')
             try:
@@ -5368,134 +7941,9 @@ def init_app():
 
 
 # ============================================================
-# ВРЕМЕННЫЙ ЭНДПОИНТ ДЛЯ РАЗБАНА АДМИНИСТРАТОРА
+# Служебные эндпоинты разбана удалены из веб-доступа.
+# Разбан/выдача прав выполняется только через CLI: flask unban
 # ============================================================
-@app.route("/unban_me", methods=["GET", "POST"])
-def unban_admin_account():
-    """Эндпоинт для разбана администратора - УДАЛИТЬ ПОСЛЕ ИСПОЛЬЗОВАНИЯ!"""
-
-    YOUR_USERNAME = "admin"
-
-    if request.method == "POST":
-        confirm = request.form.get("confirm", "")
-
-        if confirm == "YES_UNBAN_ME":
-            with app.app_context():
-                user = User.query.filter_by(username=YOUR_USERNAME).first()
-
-                if user:
-                    user.is_banned = False
-                    user.is_admin = True
-                    user.is_verified = True
-
-                    import secrets
-                    new_password = secrets.token_urlsafe(12)
-                    user.set_password(new_password)
-
-                    db.session.commit()
-
-                    return f"""
-                    <h1 style="color:green;">✅ АККАУНТ РАЗБАНЕН!</h1>
-                    <p><strong>Username:</strong> {user.username}</p>
-                    <p><strong>Новый пароль:</strong> {new_password}</p>
-                    <p><strong>Статус админа:</strong> {"Да" if user.is_admin else "Нет"}</p>
-                    <p><strong>Верификация:</strong> {"Да" if user.is_verified else "Нет"}</p>
-                    <hr>
-                    <p style="color:red;"><strong>⚠️ СРОЧНО УДАЛИТЕ ЭТОТ ЭНДПОИНТ ИЗ КОДА!</strong></p>
-                    <p><a href="/login">🔑 Перейти к входу</a></p>
-                    """
-                else:
-                    return f"<h1 style='color:red'>❌ Пользователь {YOUR_USERNAME} не найден!</h1>"
-        else:
-            return "<h1 style='color:red'>❌ Неправильное подтверждение. Напишите YES_UNBAN_ME</h1>"
-
-    return f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Разбан администратора</title>
-        <style>
-            body {{ font-family: Arial; padding: 50px; background: #1a1a2e; color: white; }}
-            .container {{ max-width: 500px; margin: 0 auto; background: #16213e; padding: 30px; border-radius: 10px; }}
-            input {{ padding: 10px; width: 100%; margin: 10px 0; }}
-            button {{ background: #e94560; color: white; padding: 10px 20px; border: none; cursor: pointer; }}
-            .warning {{ background: #ff6b6b; padding: 10px; border-radius: 5px; margin: 20px 0; }}
-        </style>
-    </head>
-    <body>
-        <div class="container">
-            <h1>⚠️ РАЗБАН АДМИНИСТРАТОРА</h1>
-            <div class="warning">
-                <strong>ВНИМАНИЕ!</strong> Это действие разбанит аккаунт: <strong>{YOUR_USERNAME}</strong>
-            </div>
-            <form method="post">
-                <p>Для подтверждения введите: <strong>YES_UNBAN_ME</strong></p>
-                <input type="text" name="confirm" placeholder="YES_UNBAN_ME" required>
-                <button type="submit">✅ РАЗБАНИТЬ МЕНЯ</button>
-            </form>
-            <p style="margin-top: 20px; color: #888;">⚠️ После использования УДАЛИТЕ этот эндпоинт из app.py!</p>
-        </div>
-    </body>
-    </html>
-    """
-
-
-# ============================================================
-# АВТОМАТИЧЕСКИЙ РАЗБАН ПРИ ЗАПУСКЕ
-# ============================================================
-def auto_unban_admin_on_startup():
-    """Автоматически разбанивает админа при запуске приложения"""
-    with app.app_context():
-        try:
-            admin_usernames_to_unban = [
-                "admin",
-                "administrator",
-                "super_admin"
-            ]
-
-            for username in admin_usernames_to_unban:
-                user = User.query.filter_by(username=username).first()
-                if user and user.is_banned:
-                    user.is_banned = False
-                    user.is_admin = True
-                    print(f"✅ [AUTO-UNBAN] Пользователь {username} разбанен и повышен до админа")
-                    db.session.commit()
-
-            all_admins = User.query.filter_by(is_admin=True).all()
-            for admin in all_admins:
-                if admin.is_banned:
-                    admin.is_banned = False
-                    print(f"✅ [AUTO-UNBAN] Админ {admin.username} разбанен")
-                    db.session.commit()
-
-        except Exception as e:
-            print(f"⚠️ [AUTO-UNBAN] Ошибка: {e}")
-
-
-def force_unban_my_account():
-    """Принудительный разбан - запустить в консоли"""
-    YOUR_USERNAME = "admin"
-
-    with app.app_context():
-        user = User.query.filter_by(username=YOUR_USERNAME).first()
-        if user:
-            user.is_banned = False
-            user.is_admin = True
-            user.is_verified = True
-            db.session.commit()
-            print(f"\n{'=' * 50}")
-            print(f"✅ АККАУНТ РАЗБАНЕН!")
-            print(f"   Username: {user.username}")
-            print(f"   Admin: {user.is_admin}")
-            print(f"   Banned: {user.is_banned}")
-            print(f"{'=' * 50}\n")
-            return True
-        else:
-            print(f"\n❌ Пользователь '{YOUR_USERNAME}' не найден!")
-            return False
-
-
-auto_unban_admin_on_startup()
 
 
 @app.cli.command("unban")
@@ -5515,6 +7963,99 @@ def unban_command():
             click.echo(f"❌ Пользователь {username} не найден!")
 
 
+@app.cli.command("set-admin-password")
+def set_admin_password_command():
+    """Flask CLI: flask set-admin-password — сбросить пароль администратора."""
+    import click
+    username = click.prompt("Логин администратора", default="admin", type=str)
+    password = click.prompt("Новый пароль (мин. 8 символов)", hide_input=True, confirmation_prompt=True)
+    if not safe_validate_password(password):
+        raise click.ClickException("Пароль слишком короткий")
+    with app.app_context():
+        user = User.query.filter_by(username=username).first()
+        if not user:
+            raise click.ClickException(f"Пользователь {username} не найден")
+        user.set_password(password)
+        user.is_admin = True
+        user.is_banned = False
+        db.session.commit()
+    click.echo(f"Пароль пользователя {username} обновлён.")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  Kildear PRO: CLI-команды для владельца сервера
+# ──────────────────────────────────────────────────────────────────────────────
+
+@app.cli.command("make-creator")
+def make_creator_command():
+    """Назначает аккаунт Создателем (высшая роль, доступ к хранилищу ключей)."""
+    import click
+    username = click.prompt("Логин пользователя", type=str)
+    with app.app_context():
+        user = User.query.filter_by(username=username).first()
+        if not user:
+            raise click.ClickException(f"Пользователь {username} не найден")
+        user.is_creator = True
+        user.is_admin = True
+        user.is_developer = True
+        user.is_banned = False
+        user.is_frozen = False
+        user.is_deleted = False
+        db.session.commit()
+    click.echo(f"✅ {username} теперь Создатель (creator). Войдите заново.")
+    click.echo("   Совет: включите 2FA — доступ к ключам требует подтверждения.")
+
+
+@app.cli.command("freeze")
+def freeze_command():
+    """Заморозка аккаунта из консоли: flask freeze"""
+    import click
+    username = click.prompt("Логин пользователя", type=str)
+    reason = click.prompt("Причина", type=str, default="Нарушение правил")
+    with app.app_context():
+        user = User.query.filter_by(username=username).first()
+        if not user:
+            raise click.ClickException(f"Пользователь {username} не найден")
+        user.is_frozen = True
+        user.frozen_reason = reason[:300]
+        user.frozen_at = datetime.utcnow()
+        db.session.commit()
+    click.echo(f"🧊 {username} заморожен. Апелляция: /appeals")
+
+
+@app.cli.command("mail-test")
+def mail_test_command():
+    """Проверка SMTP: flask mail-test you@example.com"""
+    import click
+    import kildear_mail as mailer
+    recipient = click.prompt("Кому отправить тестовое письмо", type=str)
+    with app.app_context():
+        if not mailer.smtp_configured():
+            click.echo("⚠️  SMTP не настроен (MAIL_SERVER пуст).")
+            click.echo("   Письмо будет сохранено в instance/outbox.")
+        ok = mailer.send(
+            recipient,
+            "Kildear: проверка почты",
+            "<p>Если вы видите это письмо — SMTP настроен правильно.</p>",
+            "Если вы видите это письмо — SMTP настроен правильно.",
+            sync=True,
+        )
+    if ok:
+        click.echo("✅ Письмо отправлено (или сохранено в outbox).")
+    else:
+        click.echo("❌ Не удалось отправить письмо. Проверьте MAIL_* в .env")
+        raise SystemExit(1)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  Kildear PRO: подключаем расширение (безопасность, право, создатель, боты)
+# ──────────────────────────────────────────────────────────────────────────────
+
+import kildear_pro  # noqa: E402
+
+kildear_pro.install(globals())
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 #  Main Entry Point
 # ──────────────────────────────────────────────────────────────────────────────
@@ -5522,48 +8063,19 @@ def unban_command():
 if __name__ == "__main__":
     init_app()
     port = int(os.environ.get("PORT", 5000))
-    print("\n" + "=" * 70)
-    print("🚀 ЗАПУСК KILDEAR SOCIAL NETWORK (С ИСПРАВЛЕННЫМ МЕССЕНДЖЕРОМ)")
-    print("=" * 70)
-    print(f"🌐 Сервер запускается на порту: {port}")
-    print(f"🎯 Режим: {'PRODUCTION' if is_production else 'DEVELOPMENT'}")
-    print("=" * 70)
-    print("📝 Функционал МЕССЕНДЖЕРА:")
-    print("   ✅ Отправка текстовых сообщений")
-    print("   ✅ Отправка фотографий с автоматическим сжатием")
-    print("   ✅ Эмодзи (через picker)")
-    print("   ✅ Ответ на сообщение (reply)")
-    print("   ✅ Удаление сообщения")
-    print("   ✅ Пересылка сообщения (forward)")
-    print("   ✅ Редактирование сообщения (edit)")
-    print("   ✅ Аудиозвонки (WebRTC)")
-    print("   ✅ Индикатор набора текста")
-    print("   ✅ Статус прочтения")
-    print("=" * 70)
-    print("📝 Функционал ГРУПП И КАНАЛОВ:")
-    print("   ✅ Создание групп и каналов")
-    print("   ✅ Отправка постов с текстом")
-    print("   ✅ Отправка фотографий с автоматическим сжатием")
-    print("   ✅ Участники и подписчики")
-    print("=" * 70)
-    print("📝 ДОПОЛНИТЕЛЬНЫЙ ФУНКЦИОНАЛ:")
-    print("   ✅ Система жалоб на контент")
-    print("   ✅ Модераторский интерфейс")
-    print("   ✅ Блокировка по IP")
-    print("   ✅ Фильтр спама и премодерация для новых пользователей")
-    print("   ✅ Упоминания @username с уведомлениями")
-    print("   ✅ Кнопки 'Поделиться' в соцсети")
-    print("   ✅ Сжатие фотографий до 0.5-1 МБ")
-    print("=" * 70)
-    print("📝 СКВОЗНОЕ ШИФРОВАНИЕ СООБЩЕНИЙ (RSA+AES) ВКЛЮЧЕНО")
-    print("   ✅ Генерация ключей при регистрации")
-    print("   ✅ Шифрование сообщений на клиенте (с помощью forge.js)")
-    print("   ✅ Расшифровка на клиенте приватным ключом")
-    print("   ✅ Сервер не может прочитать содержимое переписки")
-    print("=" * 70)
-    print("📝 Для остановки нажмите Ctrl+C")
-    print("=" * 70 + "\n")
-    if is_production:
-        socketio.run(app, host="0.0.0.0", port=port)
-    else:
-        socketio.run(app, debug=True, host="0.0.0.0", port=port, allow_unsafe_werkzeug=True)
+    debug = os.environ.get("FLASK_DEBUG", "0") in ("1", "true", "yes") and not is_production
+    db_kind = "SQLite" if SQLALCHEMY_DATABASE_URI.startswith("sqlite") else "PostgreSQL"
+    print("=" * 68)
+    print("  Kildear Social Network")
+    print("=" * 68)
+    print(f"  URL:        http://127.0.0.1:{port}")
+    print(f"  База:       {db_kind}")
+    print(f"  Режим:      {'production' if is_production else 'development'}")
+    print(f"  Debug:      {'вкл' if debug else 'выкл'}")
+    print(f"  Админ:      admin (пароль — ADMIN_PASSWORD или instance/admin_password.txt)")
+    print("=" * 68)
+    print("  Остановка: Ctrl+C")
+    print("=" * 68 + "\n")
+    socketio.run(app, host="0.0.0.0", port=port, debug=debug, use_reloader=debug,
+                 allow_unsafe_werkzeug=True)
+
