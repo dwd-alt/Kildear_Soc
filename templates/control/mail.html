@@ -1,0 +1,173 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}Почта и SMTP — Центр управления{% endblock %}
+{% block control_title %}Почта и SMTP{% endblock %}
+{% block control_subtitle %}Отправка кодов подтверждения с вашего адреса. Пароль хранится в зашифрованном виде.{% endblock %}
+
+{% block control_content %}
+<div class="pro-grid pro-grid-4" style="margin-bottom:18px">
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-envelope-circle-check"></i></span>
+    <span class="num" style="font-size:19px">{{ 'OK' if stats.smtp_configured else 'OFF' }}</span>
+    <span class="lbl">SMTP</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-server"></i></span>
+    <span class="num" style="font-size:16px">{{ stats.server or '—' }}</span>
+    <span class="lbl">Сервер</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-paper-plane"></i></span>
+    <span class="num">{{ stats.sent }}</span>
+    <span class="lbl">Отправлено</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-triangle-exclamation"></i></span>
+    <span class="num">{{ stats.failed }}</span>
+    <span class="lbl">Ошибок</span>
+  </div>
+</div>
+
+{% if stats.last_error %}
+<div class="pro-card" style="margin-bottom:16px;border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.06)">
+  <div class="pro-row">
+    <i class="fa-solid fa-circle-exclamation" style="color:#ff8b8b"></i>
+    <span class="pro-sub">Последняя ошибка SMTP: <span class="pro-mono">{{ stats.last_error }}</span></span>
+  </div>
+</div>
+{% endif %}
+
+<div class="pro-card" style="margin-bottom:18px">
+  <h3><i class="fa-solid fa-at" style="color:var(--primary)"></i> Настройки отправки</h3>
+  <p class="pro-sub">
+    Для Яндекса: включите «Пароли приложений» в
+    <a href="https://id.yandex.ru/security" target="_blank" rel="noopener" style="color:#a99dff">Яндекс ID</a>
+    и создайте пароль для «Почты». Обычный пароль от аккаунта не подойдёт.
+  </p>
+
+  <form method="post" action="{{ url_for('pro_control_mail') }}" style="margin-top:16px">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="pro-grid pro-grid-2">
+      <div class="pro-field">
+        <label>SMTP-сервер</label>
+        <input class="pro-input" type="text" name="MAIL_SERVER" value="{{ cfg.MAIL_SERVER }}"
+               placeholder="smtp.yandex.ru">
+      </div>
+      <div class="pro-field">
+        <label>Порт</label>
+        <input class="pro-input" type="number" name="MAIL_PORT" value="{{ cfg.MAIL_PORT or '465' }}"
+               placeholder="465">
+      </div>
+    </div>
+
+    <div class="pro-grid pro-grid-2">
+      <div class="pro-field">
+        <label>Логин (адрес почты)</label>
+        <input class="pro-input" type="email" name="MAIL_USERNAME" value="{{ cfg.MAIL_USERNAME }}"
+               placeholder="kildear@yandex.ru">
+      </div>
+      <div class="pro-field">
+        <label>Пароль приложения</label>
+        <input class="pro-input" type="password" name="MAIL_PASSWORD" value=""
+               autocomplete="new-password"
+               placeholder="{{ 'сохранён — оставьте пустым, чтобы не менять' if cfg._has_password else 'пароль приложения' }}">
+        <div class="pro-hint">
+          {% if cfg._has_password %}
+          Пароль уже сохранён в зашифрованном виде.
+          <label style="display:inline-flex;gap:5px;align-items:center;margin-top:6px">
+            <input type="checkbox" name="clear_password"> удалить сохранённый пароль
+          </label>
+          {% else %}
+          Пароль хранится зашифрованным (AES-256-GCM) и никогда не показывается.
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <div class="pro-field">
+      <label>Отправитель (From)</label>
+      <input class="pro-input" type="text" name="MAIL_DEFAULT_SENDER"
+             value="{{ cfg.MAIL_DEFAULT_SENDER }}"
+             placeholder="Kildear <kildear@yandex.ru>">
+      <div class="pro-hint">Должен совпадать с логином или быть его алиасом, иначе Яндекс отклонит письмо.</div>
+    </div>
+
+    <div class="pro-row" style="gap:20px;margin:6px 0 16px">
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px">
+        <input type="checkbox" name="MAIL_USE_SSL" {% if cfg.MAIL_USE_SSL in ('1','true','yes') %}checked{% endif %}>
+        SSL (порт 465)
+      </label>
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px">
+        <input type="checkbox" name="MAIL_USE_TLS" {% if cfg.MAIL_USE_TLS in ('1','true','yes') %}checked{% endif %}>
+        STARTTLS (порт 587)
+      </label>
+    </div>
+
+    <div class="pro-row" style="gap:8px">
+      <button class="pro-btn pro-btn-primary" type="submit">
+        <i class="fa-solid fa-floppy-disk"></i> Сохранить
+      </button>
+      <a class="pro-btn" href="{{ url_for('pro_control_mail') }}">
+        <i class="fa-solid fa-rotate-left"></i> Сбросить форму
+      </a>
+    </div>
+  </form>
+</div>
+
+<div class="pro-grid pro-grid-2">
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-vial" style="color:var(--accent)"></i> Тестовое письмо</h3>
+    <p class="pro-sub">Проверит вход в SMTP и доставку. Если ошибка — она появится здесь и в логе.</p>
+    <form method="post" action="{{ url_for('pro_control_mail_test') }}" style="margin-top:12px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="pro-field">
+        <label>Кому отправить</label>
+        <input class="pro-input" type="email" name="to" value="{{ current_user.email }}"
+               placeholder="you@example.com" required>
+      </div>
+      <button class="pro-btn pro-btn-primary" type="submit">
+        <i class="fa-solid fa-paper-plane"></i> Отправить тест
+      </button>
+    </form>
+  </div>
+
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-circle-info"></i> Как это работает</h3>
+    <ul class="pro-sub" style="line-height:1.8;padding-left:18px;margin:8px 0 0">
+      <li>Настройки из этой формы приоритетнее переменных в <span class="pro-mono">.env</span>.</li>
+      <li>Пароль хранится зашифрованным ключом платформы, в интерфейсе не отображается.</li>
+      <li>Письма отправляются в фоне и не замедляют регистрацию.</li>
+      <li>Если SMTP недоступен, письмо падает в <span class="pro-mono">instance/outbox</span>.</li>
+      <li>В production без SMTP подтверждение e-mail автоматически отключается.</li>
+    </ul>
+
+    {% if overrides %}
+    <form method="post" action="{{ url_for('pro_control_mail_reset') }}" style="margin-top:14px"
+          onsubmit="return confirm('Удалить настройки SMTP из базы? Будут использоваться значения из .env.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="pro-btn pro-btn-sm pro-btn-danger" type="submit">
+        <i class="fa-solid fa-trash"></i> Удалить настройки из БД
+      </button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="pro-card" style="margin-top:18px">
+  <h3><i class="fa-solid fa-key" style="color:var(--warning)"></i> Готовые параметры</h3>
+  <div class="pro-table-wrap" style="margin-top:12px">
+    <table class="pro-table" style="min-width:0">
+      <thead><tr><th>Провайдер</th><th>Сервер</th><th>Порт</th><th>Режим</th></tr></thead>
+      <tbody>
+        <tr><td>Яндекс</td><td class="mono">smtp.yandex.ru</td><td>465</td><td>SSL</td></tr>
+        <tr><td>Gmail</td><td class="mono">smtp.gmail.com</td><td>587</td><td>STARTTLS + пароль приложения</td></tr>
+        <tr><td>Mail.ru</td><td class="mono">smtp.mail.ru</td><td>465</td><td>SSL</td></tr>
+        <tr><td>SendGrid</td><td class="mono">smtp.sendgrid.net</td><td>587</td><td>STARTTLS, логин <span class="mono">apikey</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="pro-hint" style="margin-top:10px">
+    Текущий адрес отправителя: <span class="pro-mono">{{ stats.sender }}</span>
+  </p>
+</div>
+{% endblock %}

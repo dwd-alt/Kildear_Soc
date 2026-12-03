@@ -1,0 +1,85 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}Особая защита — Центр управления{% endblock %}
+{% block control_title %}Особая защита аккаунтов{% endblock %}
+{% block control_subtitle %}Для избранных аккаунтов: обязательный 2FA, IP-лок, привязка сессии и автозаморозка при взломе.{% endblock %}
+
+{% block control_content %}
+<div class="pro-card" style="margin-bottom:18px">
+  <h3><i class="fa-solid fa-shield-halved" style="color:var(--success)"></i> Как это работает</h3>
+  <div class="pro-grid pro-grid-3" style="margin-top:12px">
+    <div>
+      <div class="pro-badge pro-badge-info">elevated</div>
+      <p class="pro-sub" style="margin-top:6px">Уведомления о новых входах, обязательный 2FA, расширенный журнал.</p>
+    </div>
+    <div>
+      <div class="pro-badge pro-badge-warn">maximum</div>
+      <p class="pro-sub" style="margin-top:6px">Всё выше + только доверенные IP + привязка к устройству и подсети.</p>
+    </div>
+    <div>
+      <div class="pro-badge pro-badge-danger">+ lockdown</div>
+      <p class="pro-sub" style="margin-top:6px">Полная изоляция: доступ только к апелляции и странице входа.</p>
+    </div>
+  </div>
+</div>
+
+<div class="pro-card" style="margin-bottom:18px">
+  <h3><i class="fa-solid fa-plus"></i> Включить защиту</h3>
+  <p class="pro-sub">Выберите аккаунт — дальше укажите уровень (elevated/maximum) и причину.</p>
+  <div class="pro-row" style="margin-top:14px;gap:8px">
+    {% for user in candidates %}
+    <button class="pro-btn pro-btn-sm"
+            data-pro-action="prot.enable" data-user-id="{{ user.id }}"
+            data-label="Особая защита для @{{ user.username }}">
+      <img class="pro-avatar" style="width:20px;height:20px" src="{{ user.avatar_url }}" alt="">
+      @{{ user.username }}
+    </button>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="pro-table-wrap">
+  <table class="pro-table">
+    <thead><tr><th>Аккаунт</th><th>Уровень</th><th>2FA</th><th>IP-лок</th><th>Сессия</th><th>Изоляция</th><th>Обновлено</th><th style="text-align:right"></th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>
+          <div style="font-weight:600">@{{ row.user.username if row.user else '—' }}</div>
+          <div class="pro-sub">{{ row.reason }}</div>
+        </td>
+        <td><span class="pro-badge pro-badge-info">{{ row.level }}</span></td>
+        <td>{{ '✓' if row.force_2fa else '—' }}</td>
+        <td>
+          {{ '✓' if row.ip_lock else '—' }}
+          {% if row.ip_lock %}<div class="pro-mono">{{ row.ip_allowlist }}</div>{% endif %}
+        </td>
+        <td>{{ '✓' if row.session_bind else '—' }}</td>
+        <td>{% if row.lockdown %}<span class="pro-badge pro-badge-danger">lockdown</span>{% else %}—{% endif %}</td>
+        <td class="pro-sub">{{ row.updated_at|pro_dt }}</td>
+        <td style="text-align:right">
+          <div class="pro-row" style="justify-content:flex-end;gap:6px">
+            <button class="pro-btn pro-btn-sm" data-pro-action="prot.ip_allow" data-user-id="{{ row.user_id }}"
+                    data-label="Доверенные IP для @{{ row.user.username if row.user else row.user_id }}">
+              <i class="fa-solid fa-network-wired"></i>
+            </button>
+            <button class="pro-btn pro-btn-sm {% if not row.lockdown %}pro-btn-danger{% endif %}"
+                    data-pro-action="{{ 'prot.lockdown_off' if row.lockdown else 'prot.lockdown_on' }}"
+                    data-user-id="{{ row.user_id }}"
+                    data-label="{{ 'Снять изоляцию' if row.lockdown else 'Включить изоляцию' }}">
+              <i class="fa-solid {{ 'fa-lock-open' if row.lockdown else 'fa-lock' }}"></i>
+            </button>
+            <button class="pro-btn pro-btn-sm" data-pro-action="prot.disable" data-user-id="{{ row.user_id }}"
+                    data-label="Выключить защиту">
+              <i class="fa-solid fa-shield"></i>
+            </button>
+          </div>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="8" class="pro-empty"><i class="fa-solid fa-shield"></i>Пока никто не под особой защитой.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

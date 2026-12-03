@@ -1,0 +1,117 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}Система — Центр управления{% endblock %}
+{% block control_title %}Система и правила{% endblock %}
+{% block control_subtitle %}Флаги функций, объявления, режим обслуживания и юридические акцепты.{% endblock %}
+
+{% block control_content %}
+{% if is_developer %}
+<div class="pro-grid pro-grid-2" style="margin-bottom:18px">
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-power-off" style="color:var(--warning)"></i> Режимы</h3>
+    <p class="pro-sub">Изменения применяются сразу и записываются в журнал.</p>
+    <div class="pro-row" style="margin-top:14px;gap:8px">
+      <button class="pro-btn pro-btn-sm pro-btn-danger" data-pro-action="system.maintenance_on"
+              data-label="Включить режим обслуживания"><i class="fa-solid fa-wrench"></i> Обслуживание</button>
+      <button class="pro-btn pro-btn-sm" data-pro-action="system.maintenance_off"
+              data-label="Выключить режим обслуживания"><i class="fa-solid fa-power-off"></i> Выключить</button>
+      <button class="pro-btn pro-btn-sm" data-pro-action="system.registration_close"
+              data-label="Закрыть регистрацию"><i class="fa-solid fa-door-closed"></i> Закрыть регистрацию</button>
+      <button class="pro-btn pro-btn-sm" data-pro-action="system.registration_open"
+              data-label="Открыть регистрацию"><i class="fa-solid fa-door-open"></i> Открыть</button>
+    </div>
+  </div>
+
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-screwdriver-wrench" style="color:var(--accent)"></i> Обслуживание базы</h3>
+    <div class="pro-row" style="margin-top:14px;gap:8px;flex-wrap:wrap">
+      <button class="pro-btn pro-btn-sm" data-pro-action="system.backup" data-label="Резервная копия">
+        <i class="fa-solid fa-floppy-disk"></i> Бэкап</button>
+      <button class="pro-btn pro-btn-sm" data-pro-action="system.vacuum" data-label="VACUUM">
+        <i class="fa-solid fa-database"></i> VACUUM</button>
+      <button class="pro-btn pro-btn-sm" data-pro-action="system.clear_cache" data-label="Сбросить кэши">
+        <i class="fa-solid fa-broom"></i> Кэши</button>
+      {% if is_creator %}
+      <button class="pro-btn pro-btn-sm pro-btn-danger" data-pro-action="system.rotate_key"
+              data-label="Ротировать мастер-ключ"><i class="fa-solid fa-key"></i> Ротация ключа</button>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="pro-card" style="margin-bottom:18px">
+  <h3><i class="fa-solid fa-bullhorn" style="color:var(--primary)"></i> Объявление для всех</h3>
+  <button class="pro-btn pro-btn-sm pro-btn-primary" style="margin-top:10px"
+          onclick="KD_PRO.run('system.broadcast', null, {label:'Опубликовать объявление', fields:['reason','text'], hint:'Заголовок — в поле «Причина», текст — в поле «Текст».'})">
+    <i class="fa-solid fa-plus"></i> Создать
+  </button>
+  <div class="pro-table-wrap" style="margin-top:14px">
+    <table class="pro-table">
+      <thead><tr><th>Заголовок</th><th>Текст</th><th>Автор</th><th>Активно</th><th>Создано</th></tr></thead>
+      <tbody>
+      {% for row in broadcasts %}
+        <tr>
+          <td style="font-weight:600">{{ row.title }}</td>
+          <td class="pro-sub">{{ row.body[:90] }}</td>
+          <td class="pro-sub">{{ row.author.username if row.author else '—' }}</td>
+          <td>{% if row.is_active %}<span class="pro-badge pro-badge-ok">да</span>{% else %}<span class="pro-badge pro-badge-muted">нет</span>{% endif %}</td>
+          <td class="pro-sub">{{ row.created_at|pro_date }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="pro-empty"><i class="fa-solid fa-bullhorn"></i>Объявлений нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="pro-card" style="margin-bottom:18px">
+  <h3><i class="fa-solid fa-toggle-on"></i> Флаги функций</h3>
+  <div class="pro-table-wrap" style="margin-top:12px">
+    <table class="pro-table">
+      <thead><tr><th>Ключ</th><th>Описание</th><th>Значение</th><th style="text-align:right"></th></tr></thead>
+      <tbody>
+      {% for flag in flags %}
+        <tr>
+          <td class="mono">{{ flag.key }}</td>
+          <td class="pro-sub">{{ flag.description }}</td>
+          <td>
+            {% if flag.value in ('1','true','on') %}
+              <span class="pro-badge pro-badge-ok">вкл</span>
+            {% else %}
+              <span class="pro-badge pro-badge-muted">выкл</span>
+            {% endif %}
+          </td>
+          <td style="text-align:right">
+            <button class="pro-btn pro-btn-sm"
+                    onclick="KD_PRO.run('system.flag', null, {label:'Переключить {{ flag.key }}', fields: [], extra: {text: '{{ flag.key }}', value: '{{ '0' if flag.value in ('1','true','on') else '1' }}'}})">
+              <i class="fa-solid fa-arrows-rotate"></i> Переключить
+            </button>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<div class="pro-card">
+  <h3><i class="fa-solid fa-file-contract" style="color:var(--accent)"></i> Принятие документов</h3>
+  <p class="pro-sub">Версия правил: <span class="pro-mono">{{ compliance_version }}</span> · обновлено {{ legal_updated }}</p>
+  <div class="pro-grid pro-grid-4" style="margin-top:14px">
+    {% for doc, count in acceptance.items() %}
+    <div class="pro-card pro-stat" style="padding:14px">
+      <span class="num" style="font-size:20px">{{ count }}</span>
+      <span class="lbl">{{ legal_docs.get(doc, {}).get('title', doc) }}</span>
+    </div>
+    {% else %}
+    <div class="pro-empty" style="grid-column:1/-1"><i class="fa-solid fa-file-signature"></i>Акцептов пока нет.</div>
+    {% endfor %}
+  </div>
+  <div class="pro-row" style="margin-top:14px">
+    <a class="pro-btn" href="{{ url_for('pro_legal_index') }}"><i class="fa-solid fa-scale-balanced"></i> Юридический центр</a>
+    <a class="pro-btn" href="{{ url_for('pro_transparency') }}"><i class="fa-solid fa-chart-pie"></i> Отчёт о прозрачности</a>
+  </div>
+</div>
+{% endblock %}

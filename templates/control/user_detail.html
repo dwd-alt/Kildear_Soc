@@ -1,0 +1,197 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}@{{ user.username }} — Центр управления{% endblock %}
+{% block control_title %}@{{ user.username }}{% endblock %}
+{% block control_subtitle %}Полный профиль, история санкций и все доступные действия.{% endblock %}
+
+{% block head_actions %}
+<a class="pro-btn" href="{{ url_for('pro_control_users') }}"><i class="fa-solid fa-arrow-left"></i> К списку</a>
+{% if user.is_bot %}
+<a class="pro-btn" href="{{ url_for('pro_bot_analytics', bot_id=user.id) }}"><i class="fa-solid fa-chart-line"></i> Аналитика</a>
+{% else %}
+<a class="pro-btn" href="{{ url_for('profile', username=user.username) }}"><i class="fa-solid fa-user"></i> Профиль</a>
+{% endif %}
+<a class="pro-btn" href="{{ url_for('pro_control_export', user_id=user.id) }}"><i class="fa-solid fa-file-export"></i> Экспорт</a>
+{% endblock %}
+
+{% block control_content %}
+<div class="pro-card" style="margin-bottom:18px">
+  <div class="pro-row" style="gap:18px;align-items:flex-start">
+    <img class="pro-avatar" style="width:76px;height:76px" src="{{ user.avatar_url }}" alt="">
+    <div style="flex:1;min-width:240px">
+      <div class="pro-row" style="gap:8px">
+        <h2 style="margin:0;font-size:22px">{{ user.display_name or user.username }}</h2>
+        {% if user.is_creator %}<span class="pro-badge pro-badge-creator"><i class="fa-solid fa-crown"></i> Создатель</span>{% endif %}
+        {% if user.is_verified %}<span class="pro-badge pro-badge-info"><i class="fa-solid fa-circle-check"></i> verified</span>{% endif %}
+        {% if user.is_bot %}<span class="pro-badge pro-badge-muted">bot</span>{% endif %}
+      </div>
+      <div class="pro-sub" style="margin-top:4px">@{{ user.username }} · {{ user.email }} · ID {{ user.id }}</div>
+      <div class="pro-row" style="margin-top:12px;gap:6px">
+        {% if user.is_admin %}<span class="pro-badge pro-badge-info">admin</span>{% endif %}
+        {% if user.is_developer %}<span class="pro-badge pro-badge-info">developer</span>{% endif %}
+        {% if user.is_curator %}<span class="pro-badge pro-badge-muted">curator</span>{% endif %}
+        {% if user.is_moderator %}<span class="pro-badge pro-badge-muted">moderator</span>{% endif %}
+        {% if user.is_frozen %}<span class="pro-badge pro-badge-warn"><i class="fa-solid fa-snowflake"></i> заморожен</span>{% endif %}
+        {% if user.is_banned %}<span class="pro-badge pro-badge-danger"><i class="fa-solid fa-ban"></i> заблокирован</span>{% endif %}
+        {% if user.is_restricted %}<span class="pro-badge pro-badge-warn">ограничен</span>{% endif %}
+        {% if user.is_shadow_banned %}<span class="pro-badge pro-badge-muted">shadowban</span>{% endif %}
+        {% if is_protected %}<span class="pro-badge pro-badge-ok"><i class="fa-solid fa-shield-halved"></i> защита</span>{% endif %}
+        {% if user.deletion_requested_at %}<span class="pro-badge pro-badge-danger">удаление запланировано</span>{% endif %}
+      </div>
+    </div>
+    <div style="text-align:right">
+      <div class="pro-sub">Trust score</div>
+      <div style="font-size:26px;font-weight:700;font-family:var(--font-head)">
+        {{ user.trust_score if user.trust_score is not none else 50 }}
+      </div>
+      <div class="pro-sub">с {{ user.created_at|pro_date }}</div>
+    </div>
+  </div>
+</div>
+
+<div class="pro-grid" style="grid-template-columns:minmax(0,1.55fr) minmax(280px,1fr)">
+  <div>
+    {% for key, meta in categories.items() %}
+      {% if key != 'system' or is_developer %}
+      {% set cat_actions = actions|selectattr('cat','equalto',key)|list %}
+      {% if cat_actions %}
+      <div class="pro-card" style="margin-bottom:16px">
+        <h3><i class="fa-solid {{ meta[1] }}" style="color:var(--primary)"></i> {{ meta[0] }}</h3>
+        <p class="pro-sub">Все действия фиксируются в журнале с вашим именем и IP.</p>
+        <div class="pro-row" style="margin-top:14px;gap:8px">
+          {% for action in cat_actions %}
+            {% if not (action.perm == 'creator' and not is_creator) and not (action.perm == 'developer' and not is_developer) %}
+            <button type="button"
+                    class="pro-btn pro-btn-sm {% if action.get('danger') %}pro-btn-danger{% endif %}"
+                    data-pro-action="{{ action.id }}" data-user-id="{{ user.id }}"
+                    data-label="{{ action.label }} для @{{ user.username }}">
+              <i class="fa-solid {{ action.icon }}"></i> {{ action.label }}
+            </button>
+            {% endif %}
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+      {% endif %}
+    {% endfor %}
+
+    <div class="pro-card" style="margin-bottom:16px">
+      <h3><i class="fa-solid fa-gavel" style="color:var(--warning)"></i> История санкций</h3>
+      {% if sanctions %}
+      <div class="pro-table-wrap" style="margin-top:12px">
+        <table class="pro-table" style="min-width:0">
+          <thead><tr><th>Действие</th><th>Причина</th><th>Срок</th><th>Когда</th></tr></thead>
+          <tbody>
+          {% for row in sanctions %}
+            <tr>
+              <td><span class="pro-badge pro-badge-warn">{{ row.action }}</span></td>
+              <td>{{ row.reason }}{% if row.legal_basis %}<div class="pro-sub">{{ row.legal_basis }}</div>{% endif %}</td>
+              <td class="pro-sub">{{ row.duration_hours ~ ' ч' if row.duration_hours else 'бессрочно' }}</td>
+              <td class="pro-sub">{{ row.created_at|pro_dt }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="pro-empty"><i class="fa-solid fa-scale-balanced"></i>Санкций не было.</div>
+      {% endif %}
+    </div>
+
+    <div class="pro-card" style="margin-bottom:16px">
+      <h3><i class="fa-solid fa-key" style="color:var(--accent)"></i> Ключи шифрования</h3>
+      {% if vault %}
+      <div class="pro-table-wrap" style="margin-top:12px">
+        <table class="pro-table" style="min-width:0">
+          <thead><tr><th>Отпечаток</th><th>Статус</th><th>Escrow</th><th>Создан</th></tr></thead>
+          <tbody>
+          {% for entry in vault %}
+            <tr>
+              <td class="mono">{{ entry.fingerprint or '—' }}</td>
+              <td><span class="pro-badge {% if entry.status == 'active' %}pro-badge-ok{% else %}pro-badge-muted{% endif %}">{{ entry.status }}</span></td>
+              <td>
+                {% if entry.is_escrowed %}
+                  <span class="pro-badge pro-badge-info"><i class="fa-solid fa-shield"></i> есть</span>
+                {% else %}<span class="pro-sub">нет</span>{% endif %}
+              </td>
+              <td class="pro-sub">{{ entry.created_at|pro_date }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="pro-hint">Восстановление ключа доступно только Создателю и только при согласии пользователя.</p>
+      {% else %}
+      <div class="pro-empty"><i class="fa-solid fa-key"></i>Ключи не созданы.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div>
+    <div class="pro-card" style="margin-bottom:16px">
+      <h3><i class="fa-solid fa-shield-halved" style="color:var(--success)"></i> Особая защита</h3>
+      {% if protection and protection.enabled %}
+        <div class="pro-row" style="margin-top:10px">
+          <span class="pro-badge pro-badge-ok">включена</span>
+          <span class="pro-badge pro-badge-info">{{ protection.level }}</span>
+          {% if protection.lockdown %}<span class="pro-badge pro-badge-danger">lockdown</span>{% endif %}
+        </div>
+        <dl class="pro-kv" style="margin-top:14px">
+          <dt>2FA обязателен</dt><dd>{{ 'да' if protection.force_2fa else 'нет' }}</dd>
+          <dt>IP-лок</dt><dd>{{ 'да' if protection.ip_lock else 'нет' }}</dd>
+          <dt>Привязка сессии</dt><dd>{{ 'да' if protection.session_bind else 'нет' }}</dd>
+          <dt>Автозаморозка</dt><dd>{{ 'да' if protection.auto_freeze else 'нет' }}</dd>
+          <dt>Причина</dt><dd>{{ protection.reason or '—' }}</dd>
+          <dt>Список IP</dt><dd class="mono">{{ protection.ip_allowlist or '[]' }}</dd>
+        </dl>
+      {% else %}
+        <p class="pro-sub" style="margin-top:8px">Аккаунт защищён стандартно. Включите особую защиту для 2FA, IP-лока и автозаморозки при взломе.</p>
+      {% endif %}
+      <div class="pro-row" style="margin-top:14px;gap:8px">
+        {% if is_developer %}
+        <button class="pro-btn pro-btn-sm pro-btn-primary" data-pro-action="prot.enable" data-user-id="{{ user.id }}"
+                data-label="Включить особую защиту">
+          <i class="fa-solid fa-shield-halved"></i> {{ 'Изменить' if protection and protection.enabled else 'Включить' }}
+        </button>
+        <button class="pro-btn pro-btn-sm" data-pro-action="prot.ip_allow" data-user-id="{{ user.id }}"
+                data-label="Доверенные IP">
+          <i class="fa-solid fa-network-wired"></i> IP
+        </button>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="pro-card" style="margin-bottom:16px">
+      <h3><i class="fa-solid fa-right-to-bracket" style="color:var(--text-muted)"></i> Входы</h3>
+      {% if logins %}
+      {% for row in logins %}
+      <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+        <div class="pro-row" style="justify-content:space-between">
+          <span class="mono">{{ row.ip_address }}</span>
+          <span class="pro-badge {% if row.success %}pro-badge-ok{% else %}pro-badge-danger{% endif %}">
+            {{ 'успех' if row.success else 'отказ' }}</span>
+        </div>
+        <div class="pro-sub">{{ row.created_at|pro_dt }}</div>
+      </div>
+      {% endfor %}
+      {% else %}
+      <div class="pro-empty" style="padding:24px"><i class="fa-solid fa-door-closed"></i>Нет входов</div>
+      {% endif %}
+    </div>
+
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-flag" style="color:var(--danger)"></i> Жалобы на пользователя</h3>
+      {% if reports_against %}
+      {% for report in reports_against %}
+      <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+        <div style="font-size:13px">{{ report.reason }}</div>
+        <div class="pro-sub">{{ report.status }} · {{ report.created_at|pro_date }}</div>
+      </div>
+      {% endfor %}
+      {% else %}
+      <div class="pro-empty" style="padding:24px"><i class="fa-solid fa-flag"></i>Жалоб нет</div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

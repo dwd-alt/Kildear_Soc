@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block title %}Каталог ботов — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-robot"></i> Боты</div>
+      <h1>Каталог ботов</h1>
+      <p>Готовые помощники для модерации, игр, музыки и поддержки. Откройте чат и нажмите
+        кнопку «/» — появится палитра команд.</p>
+    </div>
+    <a class="pro-btn pro-btn-primary" href="{{ url_for('bots_create') }}">
+      <i class="fa-solid fa-plus"></i> Создать бота
+    </a>
+  </div>
+
+  <form method="get" class="pro-row" style="margin-bottom:18px">
+    <input class="pro-input" style="max-width:340px" type="text" name="q" value="{{ q }}"
+           placeholder="Поиск по имени или описанию">
+    <button class="pro-btn" type="submit"><i class="fa-solid fa-magnifying-glass"></i> Найти</button>
+  </form>
+
+  <div class="pro-grid pro-grid-3">
+    {% for bot in bots %}
+    <div class="pro-card">
+      <div class="pro-row" style="align-items:flex-start">
+        <img class="pro-avatar" style="width:48px;height:48px" src="{{ bot.avatar_url }}" alt="">
+        <div style="min-width:0">
+          <div class="pro-row" style="gap:6px">
+            <strong>{{ bot.display_name or bot.username }}</strong>
+            {% if bot.is_verified or bot.bot_verified %}
+            <i class="fa-solid fa-circle-check" style="color:var(--primary);font-size:12px"></i>
+            {% endif %}
+          </div>
+          <div class="pro-sub">@{{ bot.username }}</div>
+        </div>
+      </div>
+      <p class="pro-sub" style="margin-top:12px;min-height:38px">
+        {{ bot.bot_short_description or bot.bio or 'Без описания' }}
+      </p>
+      <div class="pro-row" style="justify-content:space-between;margin-top:12px">
+        <span class="pro-badge pro-badge-muted">
+          <i class="fa-solid fa-terminal"></i> {{ bot_commands_count(bot) }} команд
+        </span>
+        <div class="pro-row" style="gap:6px">
+          {% if bot.bot_owner_id == current_user.id %}
+          <a class="pro-btn pro-btn-sm" href="{{ url_for('pro_bot_analytics', bot_id=bot.id) }}"
+             title="Аналитика"><i class="fa-solid fa-chart-line"></i></a>
+          {% endif %}
+          <a class="pro-btn pro-btn-sm pro-btn-primary" href="{{ url_for('chat', username=bot.username) }}">
+            <i class="fa-solid fa-comment"></i> Открыть
+          </a>
+        </div>
+      </div>
+    </div>
+    {% else %}
+    <div class="pro-card pro-empty" style="grid-column:1/-1">
+      <i class="fa-solid fa-robot"></i>Ботов пока нет — создайте первого!
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

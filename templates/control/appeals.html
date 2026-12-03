@@ -1,0 +1,67 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}Апелляции — Центр управления{% endblock %}
+{% block control_title %}Апелляции{% endblock %}
+{% block control_subtitle %}Независимый пересмотр: апелляцию рассматривает сотрудник, не принимавший решение.{% endblock %}
+
+{% block control_content %}
+<div class="pro-tabs" style="border:none;margin-bottom:14px">
+  {% for value, label in [('pending','На рассмотрении'), ('approved','Удовлетворены'), ('rejected','Отклонены'), ('all','Все')] %}
+  <a class="pro-tab {% if status == value %}active{% endif %}"
+     href="{{ url_for('pro_control_appeals', status=value) }}">{{ label }}</a>
+  {% endfor %}
+</div>
+
+{% for appeal in appeals %}
+<div class="pro-card" style="margin-bottom:14px">
+  <div class="pro-row" style="justify-content:space-between;align-items:flex-start">
+    <div>
+      <div class="pro-row" style="gap:8px">
+        <strong>{{ appeal.user.username if appeal.user else 'удалённый пользователь' }}</strong>
+        <span class="pro-badge pro-badge-muted">{{ appeal.kind }}</span>
+        <span class="pro-badge {% if appeal.status == 'pending' %}pro-badge-warn{% elif appeal.status == 'approved' %}pro-badge-ok{% else %}pro-badge-danger{% endif %}">
+          {{ appeal.status }}
+        </span>
+      </div>
+      <div class="pro-sub">№{{ appeal.id }} · {{ appeal.created_at|pro_dt }} · IP {{ appeal.ip or '—' }}</div>
+    </div>
+    <a class="pro-btn pro-btn-sm" href="{{ url_for('pro_control_user', user_id=appeal.user_id) }}">
+      <i class="fa-solid fa-user"></i> Профиль
+    </a>
+  </div>
+
+  <p style="margin:14px 0;line-height:1.6;font-size:14px;white-space:pre-wrap">{{ appeal.text }}</p>
+
+  {% if appeal.action %}
+  <div class="pro-sub" style="margin-bottom:12px">
+    Оспаривается: <strong>{{ appeal.action.action }}</strong> — {{ appeal.action.reason }}
+  </div>
+  {% endif %}
+
+  {% if appeal.status == 'pending' %}
+  <form method="post" action="{{ url_for('pro_control_appeal_review', appeal_id=appeal.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="pro-field">
+      <label>Комментарий для пользователя</label>
+      <textarea class="pro-textarea" name="note" placeholder="Мотивированное решение (DSA ст. 17)"></textarea>
+    </div>
+    <div class="pro-row">
+      <button class="pro-btn pro-btn-primary" name="decision" value="approve" type="submit">
+        <i class="fa-solid fa-check"></i> Удовлетворить и снять санкцию
+      </button>
+      <button class="pro-btn pro-btn-danger" name="decision" value="reject" type="submit">
+        <i class="fa-solid fa-xmark"></i> Отклонить
+      </button>
+    </div>
+  </form>
+  {% else %}
+  <div class="pro-card" style="background:rgba(255,255,255,.02);margin:0">
+    <div class="pro-sub">Решение: {{ appeal.decision or '—' }}</div>
+    <div class="pro-sub">Рассмотрел: {{ appeal.reviewer.username if appeal.reviewer else '—' }} · {{ appeal.reviewed_at|pro_dt }}</div>
+  </div>
+  {% endif %}
+</div>
+{% else %}
+<div class="pro-card pro-empty"><i class="fa-solid fa-gavel"></i>Апелляций в этой категории нет.</div>
+{% endfor %}
+{% endblock %}

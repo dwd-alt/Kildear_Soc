@@ -1,0 +1,126 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}Безопасность — Центр управления{% endblock %}
+{% block control_title %}Безопасность и атаки{% endblock %}
+{% block control_subtitle %}WAF, репутация IP, уровни угрозы и журнал событий в реальном времени.{% endblock %}
+
+{% block control_content %}
+<div class="pro-card" style="margin-bottom:18px">
+  <div class="pro-row" style="justify-content:space-between">
+    <div>
+      <h3><i class="fa-solid fa-tower-broadcast" style="color:var(--primary)"></i> Уровень угрозы</h3>
+      <p class="pro-sub">При «высоком» и «lockdown» включается proof-of-work проверка для подозрительных клиентов.</p>
+    </div>
+    <span class="pro-badge {% if threat_level == 'normal' %}pro-badge-ok{% elif threat_level == 'elevated' %}pro-badge-warn{% else %}pro-badge-danger{% endif %}"
+          style="font-size:13px;padding:6px 12px">{{ threat_level }}</span>
+  </div>
+  <div class="pro-row" style="margin-top:14px;gap:8px">
+    {% for level, label in [('normal','Обычный'), ('elevated','Повышенный'), ('high','Высокий'), ('lockdown','Lockdown')] %}
+    <button class="pro-btn pro-btn-sm {% if level == 'lockdown' %}pro-btn-danger{% elif level == 'high' %}pro-btn-danger{% elif level == 'elevated' %}pro-btn-primary{% endif %}"
+            onclick="KD_PRO.run('security.threat_level', null, {label:'Уровень угрозы: {{ label }}', fields: [], extra: {value: '{{ level }}'}})">
+      {{ label }}
+    </button>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="pro-grid pro-grid-2" style="margin-bottom:18px">
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-chart-simple" style="color:var(--accent)"></i> Срабатывания за 24 часа</h3>
+    {% if kinds %}
+    <table class="pro-table" style="margin-top:10px;min-width:0">
+      <tbody>
+      {% for kind, count in kinds %}
+      <tr><td class="mono">{{ kind }}</td><td style="text-align:right;font-weight:700">{{ count }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pro-empty"><i class="fa-solid fa-wave-square"></i>Срабатываний не было.</div>
+    {% endif %}
+  </div>
+
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-network-wired" style="color:var(--warning)"></i> Заблокировать IP</h3>
+    <p class="pro-sub">Ручная блокировка с указанием срока. Автоблокировка включается после 60 баллов репутации.</p>
+    <div class="pro-row" style="margin-top:14px">
+      <button class="pro-btn pro-btn-sm pro-btn-danger"
+              onclick="KD_PRO.run('ip.block', null, {label:'Заблокировать IP', fields:['text','hours','reason']})">
+        <i class="fa-solid fa-ban"></i> Заблокировать
+      </button>
+      <button class="pro-btn pro-btn-sm"
+              onclick="KD_PRO.run('ip.unblock', null, {label:'Разблокировать IP', fields:['text']})">
+        <i class="fa-solid fa-plug-circle-check"></i> Разблокировать
+      </button>
+    </div>
+  </div>
+</div>
+
+<div class="pro-card">
+  <h3><i class="fa-solid fa-globe" style="color:var(--danger)"></i> Репутация IP</h3>
+  <div class="pro-table-wrap" style="margin-top:12px">
+    <table class="pro-table">
+      <thead>
+        <tr><th>IP</th><th>Баллы</th><th>Страйки</th><th>Запросы</th><th>Последний инцидент</th><th>Статус</th></tr>
+      </thead>
+      <tbody>
+      {% for row in ips %}
+        <tr>
+          <td class="mono">{{ row.ip }}</td>
+          <td>
+            <div style="display:flex;align-items:center;gap:8px">
+              <div style="height:6px;width:70px;background:rgba(255,255,255,.08);border-radius:99px;overflow:hidden">
+                <div style="height:100%;width:{{ [row.score or 0, 100]|min }}%;background:{% if (row.score or 0) >= 60 %}var(--danger){% elif (row.score or 0) >= 30 %}var(--warning){% else %}var(--success){% endif %}"></div>
+              </div>
+              <span>{{ row.score or 0 }}</span>
+            </div>
+          </td>
+          <td>{{ row.strikes or 0 }}</td>
+          <td>{{ row.requests or 0 }}</td>
+          <td class="mono">{{ row.last_kind or '—' }}</td>
+          <td>
+            {% if row.blocked_until and row.blocked_until > now %}
+              <span class="pro-badge pro-badge-danger">до {{ row.blocked_until|pro_dt }}</span>
+            {% else %}
+              <span class="pro-badge pro-badge-ok">чист</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6" class="pro-empty"><i class="fa-solid fa-shield"></i>Подозрительных адресов нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="pro-card" style="margin-top:18px">
+  <h3><i class="fa-solid fa-list-check" style="color:var(--text-muted)"></i> Последние события</h3>
+  <div class="pro-table-wrap" style="margin-top:12px">
+    <table class="pro-table">
+      <thead><tr><th>Тип</th><th>Важность</th><th>IP</th><th>Путь</th><th>Когда</th><th></th></tr></thead>
+      <tbody>
+      {% for event in events %}
+        <tr>
+          <td class="mono">{{ event.kind }}</td>
+          <td><span class="pro-badge {% if event.severity == 'critical' %}pro-badge-danger{% elif event.severity == 'warning' %}pro-badge-warn{% else %}pro-badge-muted{% endif %}">{{ event.severity }}</span></td>
+          <td class="mono">{{ event.ip or '—' }}</td>
+          <td class="pro-sub" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">{{ event.path }}</td>
+          <td class="pro-sub">{{ event.created_at|pro_dt }}</td>
+          <td style="text-align:right">
+            {% if not event.resolved %}
+            <button class="pro-btn pro-btn-sm"
+                    onclick="KD_PRO.run('security.resolve_event', null, {label:'Закрыть событие #{{ event.id }}', fields: [], extra: {event_id: {{ event.id }}}})">
+              <i class="fa-solid fa-check"></i>
+            </button>
+            {% else %}<span class="pro-badge pro-badge-ok">закрыто</span>{% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6" class="pro-empty"><i class="fa-solid fa-shield"></i>Событий нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

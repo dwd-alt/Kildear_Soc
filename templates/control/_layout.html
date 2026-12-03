@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="pro-page">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-shield-halved"></i> Центр управления</div>
+      <h1>{% block control_title %}Управление{% endblock %}</h1>
+      <p>{% block control_subtitle %}Полный контроль над пользователями, контентом и безопасностью.{% endblock %}</p>
+    </div>
+    <div class="pro-row">
+      {% block head_actions %}{% endblock %}
+      <a class="pro-btn" href="{{ url_for('pro_control_dashboard') }}">
+        <i class="fa-solid fa-table-columns"></i> Обзор
+      </a>
+    </div>
+  </div>
+
+  <nav class="pro-tabs">
+    <a class="pro-tab {% if request.endpoint == 'pro_control_dashboard' %}active{% endif %}"
+       href="{{ url_for('pro_control_dashboard') }}"><i class="fa-solid fa-table-columns"></i> Обзор</a>
+    <a class="pro-tab {% if request.endpoint in ['pro_control_users', 'pro_control_user'] %}active{% endif %}"
+       href="{{ url_for('pro_control_users') }}"><i class="fa-solid fa-users-gear"></i> Пользователи</a>
+    <a class="pro-tab {% if request.endpoint == 'pro_control_security' %}active{% endif %}"
+       href="{{ url_for('pro_control_security') }}"><i class="fa-solid fa-triangle-exclamation"></i> Безопасность</a>
+    <a class="pro-tab {% if request.endpoint == 'pro_control_appeals' %}active{% endif %}"
+       href="{{ url_for('pro_control_appeals') }}"><i class="fa-solid fa-gavel"></i> Апелляции
+      {% if pending_appeals %}<span class="pro-badge pro-badge-danger">{{ pending_appeals }}</span>{% endif %}
+    </a>
+    <a class="pro-tab {% if request.endpoint == 'pro_control_vault' %}active{% endif %}"
+       href="{{ url_for('pro_control_vault') }}"><i class="fa-solid fa-key"></i> Ключи</a>
+    {% if is_developer %}
+    <a class="pro-tab {% if request.endpoint == 'pro_control_protection' %}active{% endif %}"
+       href="{{ url_for('pro_control_protection') }}"><i class="fa-solid fa-shield-halved"></i> Особая защита</a>
+    <a class="pro-tab {% if request.endpoint == 'pro_control_system' %}active{% endif %}"
+       href="{{ url_for('pro_control_system') }}"><i class="fa-solid fa-sliders"></i> Система</a>
+    {% endif %}
+    <a class="pro-tab {% if request.endpoint and request.endpoint.startswith('pro_control_mail') %}active{% endif %}"
+       href="{{ url_for('pro_control_mail') }}"><i class="fa-solid fa-envelope"></i> Почта</a>
+    {% if is_creator %}
+    <a class="pro-tab" href="{{ url_for('pro_creator_dashboard') }}"><i class="fa-solid fa-crown"></i> Создатель</a>
+    {% endif %}
+  </nav>
+
+  {% block control_content %}{% endblock %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+{% if actions %}
+<script>
+  window.KD_ACTIONS = {
+    {% for action in actions %}"{{ action.id }}": {{ {'label': action.label, 'fields': action.get('fields', []), 'danger': action.get('danger', False), 'hint': action.get('hint', '')}|tojson }}{% if not loop.last %},{% endif %}
+    {% endfor %}
+  };
+</script>
+{% endif %}
+{% endblock %}

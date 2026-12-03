@@ -1,0 +1,111 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}Хранилище ключей — Центр управления{% endblock %}
+{% block control_title %}Хранилище ключей{% endblock %}
+{% block control_subtitle %}Публичные ключи, добровольный escrow и журнал каждого доступа.{% endblock %}
+
+{% block control_content %}
+<div class="pro-grid pro-grid-3" style="margin-bottom:18px">
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-key"></i></span>
+    <span class="num">{{ summary.total }}</span>
+    <span class="lbl">Активных ключей</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-shield"></i></span>
+    <span class="num">{{ summary.escrowed }}</span>
+    <span class="lbl">С согласием на восстановление</span>
+  </div>
+  <div class="pro-card" style="display:flex;flex-direction:column;justify-content:center">
+    <div class="pro-sub">Escrow-ключ платформы</div>
+    <div class="pro-mono" style="margin-top:6px">{{ escrow_fingerprint or 'не создан' }}</div>
+  </div>
+</div>
+
+{% if not is_creator %}
+<div class="pro-card" style="margin-bottom:16px;border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.05)">
+  <div class="pro-row">
+    <i class="fa-solid fa-lock" style="color:var(--warning)"></i>
+    <span class="pro-sub">Восстановление ключей доступно только аккаунту Создателя. Вы видите метаданные и журнал.</span>
+  </div>
+</div>
+{% endif %}
+
+<form method="get" class="pro-row" style="margin-bottom:14px">
+  <input class="pro-input" style="max-width:320px" type="text" name="q" value="{{ q }}" placeholder="Поиск по логину">
+  <button class="pro-btn" type="submit"><i class="fa-solid fa-magnifying-glass"></i> Найти</button>
+</form>
+
+<div class="pro-table-wrap">
+  <table class="pro-table">
+    <thead>
+      <tr><th>Пользователь</th><th>Отпечаток</th><th>Escrow</th><th>Создан</th><th style="text-align:right">Действия</th></tr>
+    </thead>
+    <tbody>
+    {% for entry in entries %}
+      <tr>
+        <td>
+          <div style="font-weight:600">{{ entry.user.username if entry.user else '—' }}</div>
+          <div class="pro-sub">{{ entry.key_type }}</div>
+        </td>
+        <td class="mono">{{ entry.fingerprint or '—' }}</td>
+        <td>
+          {% if entry.is_escrowed and entry.escrow_blob %}
+            <span class="pro-badge pro-badge-ok"><i class="fa-solid fa-shield"></i> да</span>
+          {% else %}
+            <span class="pro-badge pro-badge-muted">нет согласия</span>
+          {% endif %}
+        </td>
+        <td class="pro-sub">{{ entry.created_at|pro_date }}</td>
+        <td style="text-align:right">
+          {% if is_creator %}
+          <div class="pro-row" style="justify-content:flex-end;gap:6px">
+            {% if entry.is_escrowed and entry.escrow_blob %}
+            <button class="pro-btn pro-btn-sm pro-btn-danger" data-pro-reveal="{{ entry.id }}">
+              <i class="fa-solid fa-unlock"></i> Восстановить
+            </button>
+            {% endif %}
+            <form method="post" action="{{ url_for('pro_control_vault_revoke', entry_id=entry.id) }}"
+                  onsubmit="return confirm('Отозвать ключ? Пользователю придётся создать новый.')">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="pro-btn pro-btn-sm" type="submit"><i class="fa-solid fa-trash"></i></button>
+            </form>
+          </div>
+          {% else %}
+          <span class="pro-sub">только просмотр</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="pro-empty"><i class="fa-solid fa-key"></i>Ключей пока нет.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="pro-card" style="margin-top:18px">
+  <h3><i class="fa-solid fa-clipboard-list"></i> Журнал доступа</h3>
+  <div class="pro-table-wrap" style="margin-top:12px">
+    <table class="pro-table">
+      <thead><tr><th>Кто</th><th>Ключ</th><th>Действие</th><th>Причина</th><th>IP</th><th>Когда</th></tr></thead>
+      <tbody>
+      {% for log in logs %}
+        <tr>
+          <td>{{ log.actor.username if log.actor else '—' }}</td>
+          <td class="mono">#{{ log.entry_id or '—' }}</td>
+          <td>
+            <span class="pro-badge {% if log.action == 'reveal' %}pro-badge-danger{% else %}pro-badge-muted{% endif %}">{{ log.action }}</span>
+            {% if not log.success %}<span class="pro-badge pro-badge-warn">отказ</span>{% endif %}
+          </td>
+          <td class="pro-sub">{{ log.reason }}</td>
+          <td class="mono">{{ log.ip }}</td>
+          <td class="pro-sub">{{ log.created_at|pro_dt }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6" class="pro-empty"><i class="fa-solid fa-clipboard"></i>Записей нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

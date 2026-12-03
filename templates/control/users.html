@@ -1,0 +1,118 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}Пользователи — Центр управления{% endblock %}
+{% block control_title %}Пользователи{% endblock %}
+{% block control_subtitle %}Поиск, роли, состояния аккаунта и мгновенные действия.{% endblock %}
+
+{% block head_actions %}
+<a class="pro-btn pro-btn-primary" href="{{ url_for('pro_control_dashboard') }}">
+  <i class="fa-solid fa-arrow-left"></i> Назад
+</a>
+{% endblock %}
+
+{% block control_content %}
+<form method="get" class="pro-card" style="margin-bottom:18px">
+  <div class="pro-grid pro-grid-4">
+    <div class="pro-field" style="margin:0">
+      <label>Поиск</label>
+      <input class="pro-input" type="text" name="q" value="{{ q }}" placeholder="Логин, имя или e-mail">
+    </div>
+    <div class="pro-field" style="margin:0">
+      <label>Роль</label>
+      <select class="pro-select" name="role">
+        <option value="">Все</option>
+        <option value="admin" {% if role == 'admin' %}selected{% endif %}>Администраторы</option>
+        <option value="developer" {% if role == 'developer' %}selected{% endif %}>Разработчики</option>
+        <option value="creator" {% if role == 'creator' %}selected{% endif %}>Создатель</option>
+        <option value="moderator" {% if role == 'moderator' %}selected{% endif %}>Модераторы</option>
+        <option value="bot" {% if role == 'bot' %}selected{% endif %}>Боты</option>
+      </select>
+    </div>
+    <div class="pro-field" style="margin:0">
+      <label>Состояние</label>
+      <select class="pro-select" name="state">
+        <option value="">Любое</option>
+        <option value="frozen" {% if state == 'frozen' %}selected{% endif %}>Замороженные</option>
+        <option value="banned" {% if state == 'banned' %}selected{% endif %}>Заблокированные</option>
+        <option value="protected" {% if state == 'protected' %}selected{% endif %}>Под защитой</option>
+      </select>
+    </div>
+    <div class="pro-field" style="margin:0;display:flex;align-items:flex-end">
+      <button class="pro-btn pro-btn-primary w-full" type="submit" style="justify-content:center">
+        <i class="fa-solid fa-magnifying-glass"></i> Найти
+      </button>
+    </div>
+  </div>
+</form>
+
+<div class="pro-table-wrap">
+  <table class="pro-table">
+    <thead>
+      <tr>
+        <th>Пользователь</th>
+        <th>Роли</th>
+        <th>Состояние</th>
+        <th>Регистрация</th>
+        <th style="text-align:right">Действия</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for user in users %}
+      <tr>
+        <td>
+          <div class="pro-row" style="gap:10px;flex-wrap:nowrap">
+            <img class="pro-avatar" src="{{ user.avatar_url }}" alt="">
+            <div style="min-width:0">
+              <div style="font-weight:600">
+                {{ user.display_name or user.username }}
+                {% if user.is_creator %}<span class="pro-badge pro-badge-creator"><i class="fa-solid fa-crown"></i> Создатель</span>{% endif %}
+                {% if user.is_verified %}<i class="fa-solid fa-circle-check" style="color:var(--accent);font-size:12px"></i>{% endif %}
+                {% if user.is_bot %}<span class="pro-badge pro-badge-info">bot</span>{% endif %}
+              </div>
+              <div class="pro-sub">@{{ user.username }} · {{ user.email }}</div>
+            </div>
+          </div>
+        </td>
+        <td>
+          {% if user.is_admin %}<span class="pro-badge pro-badge-info">admin</span>{% endif %}
+          {% if user.is_developer %}<span class="pro-badge pro-badge-info">dev</span>{% endif %}
+          {% if user.is_curator %}<span class="pro-badge pro-badge-muted">curator</span>{% endif %}
+          {% if user.is_moderator %}<span class="pro-badge pro-badge-muted">mod</span>{% endif %}
+          {% if not (user.is_admin or user.is_developer or user.is_curator or user.is_moderator) %}
+            <span class="pro-sub">—</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if user.is_deleted %}<span class="pro-badge pro-badge-danger">удалён</span>
+          {% elif user.is_banned %}<span class="pro-badge pro-badge-danger">блок</span>
+          {% elif user.is_frozen %}<span class="pro-badge pro-badge-warn">заморозка</span>
+          {% elif user.is_restricted %}<span class="pro-badge pro-badge-warn">ограничен</span>
+          {% else %}<span class="pro-badge pro-badge-ok">активен</span>{% endif %}
+        </td>
+        <td class="pro-sub">{{ user.created_at|pro_date }}</td>
+        <td style="text-align:right">
+          <div class="pro-row" style="justify-content:flex-end;gap:6px;flex-wrap:nowrap">
+            <a class="pro-btn pro-btn-sm" href="{{ url_for('pro_control_user', user_id=user.id) }}">
+              <i class="fa-solid fa-sliders"></i> Открыть
+            </a>
+            {% if user.is_frozen %}
+            <button class="pro-btn pro-btn-sm" data-pro-action="user.unfreeze" data-user-id="{{ user.id }}"
+                    data-label="Разморозить @{{ user.username }}">
+              <i class="fa-solid fa-sun"></i>
+            </button>
+            {% else %}
+            <button class="pro-btn pro-btn-sm pro-btn-danger" data-pro-action="user.freeze" data-user-id="{{ user.id }}"
+                    data-label="Заморозить @{{ user.username }}">
+              <i class="fa-solid fa-snowflake"></i>
+            </button>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="pro-empty"><i class="fa-solid fa-user-slash"></i>Никого не нашли.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

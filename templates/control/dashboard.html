@@ -1,0 +1,172 @@
+{% extends "control/_layout.html" %}
+
+{% block title %}Центр управления — Kildear{% endblock %}
+{% block control_title %}Обзор системы{% endblock %}
+{% block control_subtitle %}Состояние платформы, безопасность и последние решения команды в одном месте.{% endblock %}
+
+{% block head_actions %}
+  {% if threat_level != 'normal' %}
+  <span class="pro-badge pro-badge-danger"><i class="fa-solid fa-triangle-exclamation"></i>
+    Уровень угрозы: {{ threat_level }}</span>
+  {% else %}
+  <span class="pro-badge pro-badge-ok"><i class="fa-solid fa-circle-check"></i> Угроза: обычный</span>
+  {% endif %}
+{% endblock %}
+
+{% block control_content %}
+<div class="pro-grid pro-grid-4" style="margin-bottom:18px">
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-users"></i></span>
+    <span class="num">{{ stats.get('users', 0) }}</span>
+    <span class="lbl">Пользователей</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-snowflake"></i></span>
+    <span class="num">{{ stats.get('frozen', 0) }}</span>
+    <span class="lbl">Заморожено</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-shield-halved"></i></span>
+    <span class="num">{{ stats.get('protected', 0) }}</span>
+    <span class="lbl">Под особой защитой</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-key"></i></span>
+    <span class="num">{{ stats.get('vault', 0) }}</span>
+    <span class="lbl">Ключей в хранилище</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-flag"></i></span>
+    <span class="num">{{ stats.get('reports_pending', 0) }}</span>
+    <span class="lbl">Жалоб в очереди</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-gavel"></i></span>
+    <span class="num">{{ stats.get('appeals_pending', 0) }}</span>
+    <span class="lbl">Апелляций</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-triangle-exclamation"></i></span>
+    <span class="num">{{ stats.get('events_24h', 0) }}</span>
+    <span class="lbl">Событий за 24 ч</span>
+  </div>
+  <div class="pro-card pro-stat">
+    <span class="ico"><i class="fa-solid fa-ban"></i></span>
+    <span class="num">{{ stats.get('blocked_ips', 0) }}</span>
+    <span class="lbl">Заблокировано IP</span>
+  </div>
+</div>
+
+<div class="pro-grid pro-grid-2" style="margin-bottom:18px">
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-bolt" style="color:var(--primary)"></i> Быстрые действия</h3>
+    <p class="pro-sub">Выберите пользователя, чтобы применить любую из {{ actions|length }} функций.</p>
+    <div class="pro-row" style="margin-top:14px">
+      <a class="pro-btn pro-btn-primary" href="{{ url_for('pro_control_users') }}">
+        <i class="fa-solid fa-users-gear"></i> Пользователи
+      </a>
+      <a class="pro-btn" href="{{ url_for('pro_control_security') }}">
+        <i class="fa-solid fa-shield-halved"></i> Безопасность
+      </a>
+      <a class="pro-btn" href="{{ url_for('pro_control_appeals') }}">
+        <i class="fa-solid fa-gavel"></i> Апелляции
+      </a>
+      {% if is_developer %}
+      <a class="pro-btn" href="{{ url_for('pro_control_system') }}">
+        <i class="fa-solid fa-sliders"></i> Система
+      </a>
+      {% endif %}
+    </div>
+    <div class="pro-divider"></div>
+    <div class="pro-grid pro-grid-3">
+      {% for key, meta in categories.items() %}
+      <div>
+        <div class="pro-sub" style="font-weight:600;color:var(--text)">
+          <i class="fa-solid {{ meta[1] }}"></i> {{ meta[0] }}
+        </div>
+        <div class="pro-sub">{{ actions|selectattr('cat','equalto',key)|list|length }} функций</div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-database" style="color:var(--accent)"></i> Система</h3>
+    <dl class="pro-kv" style="margin-top:14px">
+      <dt>База данных</dt><dd>{{ (stats.get('db_bytes', 0) / 1048576)|round(1) }} МБ</dd>
+      <dt>Постов</dt><dd>{{ stats.get('posts', 0) }}</dd>
+      <dt>Сообщений</dt><dd>{{ stats.get('messages', 0) }}</dd>
+      <dt>Ботов</dt><dd>{{ stats.get('bots', 0) }}</dd>
+      <dt>Верифицировано</dt><dd>{{ stats.get('verified', 0) }}</dd>
+      <dt>Заблокировано</dt><dd>{{ stats.get('banned', 0) }}</dd>
+      <dt>Версия правил</dt><dd><span class="pro-mono">{{ compliance_version }}</span></dd>
+    </dl>
+  </div>
+</div>
+
+<div class="pro-grid pro-grid-2">
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-triangle-exclamation" style="color:var(--warning)"></i> Последние события</h3>
+    {% if events %}
+    <div class="pro-table-wrap" style="margin-top:12px">
+      <table class="pro-table" style="min-width:0">
+        <tbody>
+        {% for event in events %}
+          <tr>
+            <td>
+              <span class="pro-badge {% if event.severity == 'critical' %}pro-badge-danger{% elif event.severity == 'warning' %}pro-badge-warn{% else %}pro-badge-muted{% endif %}">
+                {{ event.kind }}
+              </span>
+            </td>
+            <td class="mono">{{ event.ip or '—' }}</td>
+            <td style="color:var(--text-muted);font-size:12px">{{ event.created_at|pro_dt }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="pro-empty"><i class="fa-solid fa-shield"></i>Событий пока нет — всё спокойно.</div>
+    {% endif %}
+  </div>
+
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-clock-rotate-left" style="color:var(--primary)"></i> Последние решения</h3>
+    {% if recent_actions %}
+    <div class="pro-table-wrap" style="margin-top:12px">
+      <table class="pro-table" style="min-width:0">
+        <tbody>
+        {% for action in recent_actions %}
+          <tr>
+            <td>
+              <div style="font-weight:600">{{ action.action }}</div>
+              <div class="pro-sub">{{ action.target.username if action.target else '—' }} · {{ action.reason[:60] }}</div>
+            </td>
+            <td style="color:var(--text-muted);font-size:12px;text-align:right">{{ action.created_at|pro_dt }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="pro-empty"><i class="fa-solid fa-gavel"></i>Решений ещё не было.</div>
+    {% endif %}
+
+    {% if recent_appeals %}
+    <div class="pro-divider"></div>
+    <h3 style="font-size:13px">Апелляции</h3>
+    {% for appeal in recent_appeals %}
+    <div class="pro-row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
+      <div>
+        <div style="font-size:13px">{{ appeal.user.username if appeal.user else '—' }}</div>
+        <div class="pro-sub">{{ appeal.text[:80] }}</div>
+      </div>
+      <span class="pro-badge {% if appeal.status == 'pending' %}pro-badge-warn{% elif appeal.status == 'approved' %}pro-badge-ok{% else %}pro-badge-muted{% endif %}">
+        {{ appeal.status }}
+      </span>
+    </div>
+    {% endfor %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
