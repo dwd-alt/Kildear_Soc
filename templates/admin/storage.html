@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Хранилище — Kildear{% endblock %}
+{% block content %}
+<style>
+.st-wrap{max-width:900px;margin:0 auto;padding:26px 16px}
+.st-card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px;margin-bottom:16px}
+.st-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.st-num{font-size:24px;font-weight:800}
+.st-label{font-size:12.5px;color:var(--text-muted)}
+.st-bar{height:10px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin:12px 0 6px}
+.st-fill{height:100%;background:linear-gradient(90deg,#22c55e,#f59e0b,#ef4444)}
+.st-actions{display:flex;gap:10px;flex-wrap:wrap}
+</style>
+
+<div class="st-wrap">
+    <h1 style="font-size:24px;margin:0 0 6px;"><i class="fa-solid fa-database"></i> Хранилище</h1>
+    <p style="color:var(--text-muted);margin:0 0 20px;">
+        Режим: <strong>{{ info.mode }}</strong>{% if not info.avatars %} · загрузка аватарок выключена{% endif %}
+        {% if info.retention %} · хранение сообщений: {{ info.retention }} дней{% endif %}
+    </p>
+
+    <div class="st-card">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;">
+            <div class="st-num">{{ info.db_mb }} МБ</div>
+            <div class="st-label">из {{ info.quota_mb }} МБ ({{ info.percent }}%)</div>
+        </div>
+        <div class="st-bar"><div class="st-fill" style="width: {{ info.percent }}%"></div></div>
+        <div class="st-label">Файлы в uploads: {{ info.uploads_mb }} МБ</div>
+    </div>
+
+    <div class="st-card">
+        <h2 style="font-size:17px;margin:0 0 12px;">Записей в базе</h2>
+        <div class="st-grid">
+            {% for label, value in info.counts.items() %}
+            <div>
+                <div class="st-num">{{ value }}</div>
+                <div class="st-label">{{ label }}</div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="st-card">
+        <h2 style="font-size:17px;margin:0 0 10px;">Обслуживание</h2>
+        <p style="color:var(--text-muted);font-size:13.5px;margin:0 0 14px;">
+            При лимите диска держите режим «Только сообщения». Кнопки ниже освобождают место:
+            удаление медиа, очистка старых уведомлений/логов и сжатие SQLite.
+        </p>
+        <div class="st-actions">
+            <form method="post" onsubmit="return confirm('Удалить все фото, видео, голосовые и файлы? Это необратимо.');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="purge_media">
+                <button type="submit" class="btn btn-outline" style="color:#ef4444;">Удалить все медиа</button>
+            </form>
+            <form method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="cleanup">
+                <button type="submit" class="btn btn-outline">Очистить старые данные</button>
+            </form>
+            <form method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="vacuum">
+                <button type="submit" class="btn btn-outline">Сжать базу (VACUUM)</button>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

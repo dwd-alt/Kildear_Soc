@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}Безопасность — Kildear{% endblock %}
+
+{% block content %}
+<style>
+.sec-wrap{max-width:760px;margin:0 auto;padding:28px 16px}
+.sec-card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:24px;margin-bottom:18px}
+.sec-card h2{margin:0 0 8px;font-size:18px}
+.sec-muted{color:var(--text-muted);font-size:14px}
+.sec-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.sec-badge{font-size:12px;padding:3px 9px;border-radius:999px;background:rgba(34,197,94,.15);color:#22c55e}
+.sec-badge.off{background:rgba(239,68,68,.15);color:#ef4444}
+.sec-code{font-family:monospace;font-size:15px;background:var(--input-bg);padding:8px 12px;border-radius:8px;letter-spacing:2px}
+.sec-qr{width:190px;height:190px;border-radius:12px;background:#fff;padding:8px}
+</style>
+
+<div class="sec-wrap">
+    <h1 style="font-size:24px;margin:0 0 20px;"><i class="fa-solid fa-shield-halved"></i> Безопасность</h1>
+
+    <div class="sec-card">
+        <div class="sec-row" style="justify-content:space-between;">
+            <div>
+                <h2>Двухфакторная аутентификация (TOTP)</h2>
+                <p class="sec-muted" style="margin:0;">
+                    Дополнительный код при входе. Работает с любым приложением-аутентификатором.
+                </p>
+            </div>
+            <span class="sec-badge {% if not current_user.two_factor_enabled %}off{% endif %}">
+                {% if current_user.two_factor_enabled %}Включена{% else %}Выключена{% endif %}
+            </span>
+        </div>
+
+        {% if current_user.two_factor_enabled %}
+        <form method="post" style="margin-top:18px;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="disable">
+            <label class="sec-muted" style="display:block;margin-bottom:6px;">Пароль для отключения</label>
+            <div class="sec-row">
+                <input type="password" name="password" required
+                       style="flex:1;min-width:200px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);color:var(--text);">
+                <button type="submit" class="btn btn-outline">Отключить</button>
+            </div>
+        </form>
+        {% else %}
+            {% if secret %}
+            <div class="sec-row" style="margin-top:18px;align-items:flex-start;">
+                {% if qr_code %}<img class="sec-qr" src="{{ qr_code }}" alt="QR">{% endif %}
+                <div>
+                    <p class="sec-muted" style="margin:0 0 8px;">1. Отсканируйте QR или введите ключ вручную:</p>
+                    <div class="sec-code">{{ secret }}</div>
+                    <form method="post" style="margin-top:14px;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="action" value="enable">
+                        <label class="sec-muted" style="display:block;margin-bottom:6px;">2. Введите код из приложения</label>
+                        <div class="sec-row">
+                            <input type="text" name="code" inputmode="numeric" maxlength="6" required
+                                   style="width:140px;padding:10px;font-size:18px;letter-spacing:4px;text-align:center;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);color:var(--text);">
+                            <button type="submit" class="btn btn-primary">Включить</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+            {% else %}
+            <form method="post" style="margin-top:18px;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="generate">
+                <button type="submit" class="btn btn-primary">Настроить 2FA</button>
+            </form>
+            {% endif %}
+        {% endif %}
+    </div>
+
+    <div class="sec-card">
+        <h2>Сквозное шифрование переписки</h2>
+        <p class="sec-muted" style="margin:0 0 12px;">
+            Ключи ECDH P-256 + AES-256-GCM создаются в браузере. Приватный ключ хранится
+            только у вас — на сервере лежит лишь зашифрованный паролем бандл.
+        </p>
+        <div class="sec-row">
+            <span class="sec-badge {% if not current_user.public_key %}off{% endif %}">
+                {% if current_user.public_key %}Ключ создан{% else %}Ключ не создан{% endif %}
+            </span>
+            <a href="{{ url_for('chat_list') }}" class="btn btn-outline btn-sm">Открыть чаты</a>
+        </div>
+    </div>
+
+    <div class="sec-card">
+        <h2>Последние входы</h2>
+        <div style="overflow-x:auto;">
+            <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                <thead>
+                <tr style="text-align:left;color:var(--text-muted);">
+                    <th style="padding:8px 6px;">Дата</th>
+                    <th style="padding:8px 6px;">IP</th>
+                    <th style="padding:8px 6px;">Устройство</th>
+                    <th style="padding:8px 6px;">Статус</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for row in logins %}
+                <tr style="border-top:1px solid var(--border);">
+                    <td style="padding:8px 6px;">{{ row.created_at.strftime('%d.%m.%Y %H:%M') }}</td>
+                    <td style="padding:8px 6px;">{{ row.ip_address }}</td>
+                    <td style="padding:8px 6px;color:var(--text-muted);">{{ row.user_agent[:48] }}</td>
+                    <td style="padding:8px 6px;">
+                        {% if row.success %}<span style="color:#22c55e;">успешно</span>
+                        {% else %}<span style="color:#ef4444;">отказ</span>{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

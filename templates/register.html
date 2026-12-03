@@ -1,7 +1,13 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
+
   <meta charset="UTF-8"/>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#07070f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Kildear">
+  <link rel="apple-touch-icon" href="/static/pwa/apple-touch-icon.png">
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Создать аккаунт — Kildear</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
@@ -192,6 +198,7 @@
     .auth-footer a { color: var(--primary); font-weight: 600; }
     .auth-footer a:hover { text-decoration: underline; }
   </style>
+  <script>if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(function () {}); }</script>
 </head>
 <body>
   <div class="orb orb-1"></div>
@@ -219,6 +226,14 @@
 
       <form method="POST" action="{{ url_for('register') }}" id="regForm" autocomplete="on" novalidate>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+        <input type="hidden" name="public_key" id="publicKeyField" value=""/>
+        <input type="hidden" name="encrypted_private_key" id="encryptedKeyField" value=""/>
+        <input type="hidden" name="escrow" id="escrowField" value=""/>
+        <!-- honeypot: скрытое поле, люди его не заполняют -->
+        <div style="position:absolute;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden" aria-hidden="true">
+          <label for="website">Website</label>
+          <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+        </div>
 
         <div class="form-row">
           <div class="form-group">
@@ -275,15 +290,44 @@
           </div>
         </div>
 
-        <!-- НОВЫЙ БЛОК: обязательное согласие с политикой конфиденциальности -->
+        <!-- Правовые согласия (DSA / GDPR / КПР) -->
         <div class="consent-box">
-          <input type="checkbox" id="privacyConsent" name="privacy_consent" value="1" required>
-          <label for="privacyConsent">
-            Я принимаю <a href="https://kildear-polit.onrender.com/" target="_blank">Политику конфиденциальности</a> и соглашаюсь на обработку моих данных
+          <input type="checkbox" id="agreeLegal" name="agree_legal" value="1" required>
+          <label for="agreeLegal">
+            Я принимаю <a href="{{ url_for('pro_legal_doc', slug='terms') }}" target="_blank">Условия использования</a>
+            и <a href="{{ url_for('pro_legal_doc', slug='privacy') }}" target="_blank">Политику конфиденциальности</a>,
+            а также обязуюсь соблюдать
+            <a href="{{ url_for('pro_legal_doc', slug='community') }}" target="_blank">Правила сообщества</a>.
           </label>
         </div>
 
+        <div class="consent-box">
+          <input type="checkbox" id="ageConfirm" name="age_confirm" value="1" required>
+          <label for="ageConfirm">
+            Мне исполнилось 13 лет (16 — для ЕС и Великобритании). Я понимаю, что платформа
+            не предназначена для детей младше этого возраста.
+          </label>
+        </div>
+
+        <div class="consent-box">
+          <input type="checkbox" id="keyEscrow" name="key_escrow" value="1">
+          <label for="keyEscrow">
+            Разрешить восстановление ключа шифрования платформой — на случай потери пароля.
+            Необязательно; можно включить позже в настройках безопасности.
+          </label>
+        </div>
+
+        <p style="font-size:11.5px;color:var(--text-muted);line-height:1.55;margin:0 0 14px">
+          Мы не продаём данные. Обязательные cookie нужны для входа; аналитика — только с
+          вашего согласия. Подробнее —
+          <a href="{{ url_for('pro_legal_doc', slug='cookies') }}" target="_blank">cookies</a>.
+        </p>
+
         <button type="submit" class="btn-submit" id="submitBtn">Создать аккаунт</button>
+        <p style="font-size:11.5px;color:var(--text-muted);text-align:center;margin:12px 0 0;line-height:1.5">
+          <i class="fa-solid fa-envelope-circle-check"></i>
+          После регистрации мы отправим письмо для подтверждения адреса.
+        </p>
       </form>
 
       <div class="auth-footer">
@@ -292,6 +336,7 @@
     </div>
   </div>
 
+  <script src="{{ url_for('static', filename='crypto.js') }}"></script>
   <script>
     function togglePw(id, btn) {
       const el = document.getElementById(id);
@@ -337,19 +382,57 @@
       if (unHint) unHint.style.color = ok ? 'var(--success)' : 'var(--danger)';
     });
 
-    // Consent checkbox — блокировка кнопки регистрации
-    const consentCheckbox = document.getElementById('privacyConsent');
+    // Согласия — блокировка кнопки регистрации
+    const agreeLegal = document.getElementById('agreeLegal');
+    const ageConfirm = document.getElementById('ageConfirm');
+    const keyEscrow = document.getElementById('keyEscrow');
     const submitBtn = document.getElementById('submitBtn');
     function updateSubmitButton() {
-      submitBtn.disabled = !consentCheckbox.checked;
+      submitBtn.disabled = !(agreeLegal.checked && ageConfirm.checked);
     }
-    consentCheckbox.addEventListener('change', updateSubmitButton);
+    [agreeLegal, ageConfirm].forEach(function (el) {
+      el.addEventListener('change', updateSubmitButton);
+    });
     updateSubmitButton();
 
-    // Form submit guard (пароли совпадают)
-    document.getElementById('regForm').addEventListener('submit', e => {
+    // Form submit: проверяем пароли и создаём ключи E2E-шифрования
+    let submitting = false;
+    document.getElementById('regForm').addEventListener('submit', async e => {
       const pw = pwEl.value, cf = confirmEl.value;
-      if (pw !== cf) { e.preventDefault(); alert('Пароли не совпадают.'); }
+      if (pw !== cf) { e.preventDefault(); alert('Пароли не совпадают.'); return; }
+      if (!agreeLegal.checked || !ageConfirm.checked) {
+        e.preventDefault();
+        alert('Подтвердите принятие документов и свой возраст.');
+        return;
+      }
+      if (submitting) return;
+      e.preventDefault();
+
+      const pkField = document.getElementById('publicKeyField');
+      const ekField = document.getElementById('encryptedKeyField');
+      const escrowField = document.getElementById('escrowField');
+      const form = e.target;
+      const wantEscrow = !!(keyEscrow && keyEscrow.checked);
+
+      if (window.KDCrypto && KDCrypto.available() && pw.length >= 8 && !pkField.value) {
+        submitBtn.disabled = true;
+        const original = submitBtn.textContent;
+        submitBtn.textContent = wantEscrow ? 'Создаём ключи и escrow…' : 'Создаём ключи…';
+        try {
+          const identity = await KDCrypto.createIdentity(pw, { escrow: wantEscrow });
+          pkField.value = identity.public_key;
+          ekField.value = identity.encrypted_private_key;
+          if (escrowField) escrowField.value = identity.escrow || '';
+          try { localStorage.setItem('kd_escrow', wantEscrow ? '1' : '0'); } catch (err) {}
+        } catch (err) {
+          console.warn('Не удалось создать ключи шифрования:', err);
+        } finally {
+          submitBtn.textContent = original;
+          submitBtn.disabled = !(agreeLegal.checked && ageConfirm.checked);
+        }
+      }
+      submitting = true;
+      form.submit();
     });
   </script>
 </body>

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}#{{ tag }} — Kildear{% endblock %}
+{% block content %}
+<div style="max-width:760px;margin:0 auto;padding:28px 16px;">
+    <h1 style="font-size:24px;margin:0 0 18px;">#{{ tag }}</h1>
+    {% for post in posts %}
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:12px;">
+        <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">
+            <a href="{{ url_for('profile', username=post.author.username) }}" style="color:var(--text-muted);">@{{ post.author.username }}</a>
+            · {{ post.created_at|timeago }}
+        </div>
+        <a href="{{ url_for('view_post', post_id=post.id) }}" style="color:var(--text);text-decoration:none;white-space:pre-wrap;">{{ post.content[:400] }}</a>
+    </div>
+    {% else %}
+    <p style="color:var(--text-muted);">Постов с этим хэштегом нет.</p>
+    {% endfor %}
+
+    {% if messages %}
+    <h2 style="font-size:17px;margin:26px 0 12px;">В ваших сообщениях</h2>
+    {% for message in messages %}
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:10px;">
+        {% set other = message.receiver if message.sender_id == current_user.id else message.sender %}
+        <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">
+            <a href="{{ url_for('profile', username=other.username) }}" style="color:var(--text-muted);">@{{ other.username }}</a>
+            · {{ message.created_at|timeago }}
+            {% if message.sender_id == current_user.id %}· вы{% endif %}
+        </div>
+        <div style="color:var(--text);white-space:pre-wrap;font-size:13.5px;">{{ message.content }}</div>
+        <a href="{{ url_for('chat', username=other.username) }}" class="btn btn-outline btn-sm"
+           style="margin-top:8px;font-size:11px;">Открыть чат</a>
+    </div>
+    {% endfor %}
+    {% endif %}
+</div>
+{% endblock %}

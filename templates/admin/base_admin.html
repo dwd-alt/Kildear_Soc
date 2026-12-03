@@ -540,6 +540,12 @@
 
             <ul class="admin-nav">
                 <li class="admin-nav-item">
+                    <a href="{{ url_for('pro_control_dashboard') }}" class="admin-nav-link {% if request.endpoint and request.endpoint.startswith('pro_control') %}active{% endif %}" style="color:var(--accent);font-weight:600;">
+                        <i class="fa-solid fa-table-columns"></i>
+                        <span>Центр управления</span>
+                    </a>
+                </li>
+                <li class="admin-nav-item">
                     <a href="{{ url_for('admin_dashboard') }}" class="admin-nav-link {% if request.endpoint == 'admin_dashboard' %}active{% endif %}">
                         <i class="fa-solid fa-chart-pie"></i>
                         <span>Дашборд</span>

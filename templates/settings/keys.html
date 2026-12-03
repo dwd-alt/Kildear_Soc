@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+
+{% block title %}Ключи и сессии — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page" style="max-width:920px">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-key"></i> Безопасность аккаунта</div>
+      <h1>Ключи шифрования и сессии</h1>
+      <p>Ваши личные сообщения защищены сквозным шифрованием. Приватный ключ хранится
+        только в зашифрованном виде; восстановление — добровольная опция.</p>
+    </div>
+    <a class="pro-btn" href="{{ url_for('settings_security') }}">
+      <i class="fa-solid fa-shield-halved"></i> Безопасность
+    </a>
+  </div>
+
+  <div class="pro-grid pro-grid-2" style="margin-bottom:16px">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-fingerprint" style="color:var(--accent)"></i> Ключ устройства</h3>
+      {% if entry %}
+      <dl class="pro-kv" style="margin-top:14px">
+        <dt>Отпечаток</dt><dd class="pro-mono">{{ entry.fingerprint or fingerprint }}</dd>
+        <dt>Тип</dt><dd>{{ entry.key_type }}</dd>
+        <dt>Создан</dt><dd>{{ entry.created_at|pro_date }}</dd>
+        <dt>Статус</dt><dd><span class="pro-badge pro-badge-ok">{{ entry.status }}</span></dd>
+        <dt>Восстановление</dt>
+        <dd>
+          {% if entry.is_escrowed %}
+            <span class="pro-badge pro-badge-info"><i class="fa-solid fa-shield"></i> включено</span>
+          {% else %}
+            <span class="pro-badge pro-badge-muted">выключено</span>
+          {% endif %}
+        </dd>
+      </dl>
+      <div class="pro-row" style="margin-top:16px;gap:8px;flex-wrap:wrap">
+        <button class="pro-btn pro-btn-sm {% if not entry.is_escrowed %}pro-btn-primary{% endif %}"
+                onclick="KD_PRO.post('/settings/keys/escrow', {enabled: {{ 'false' if entry.is_escrowed else 'true' }}}).then(function(r){KD_PRO.toast(r.message || 'Готово','success'); setTimeout(function(){location.reload()},700)}).catch(function(e){KD_PRO.toast(e.message,'error')})">
+          <i class="fa-solid fa-shield"></i>
+          {{ 'Отключить восстановление' if entry.is_escrowed else 'Включить восстановление' }}
+        </button>
+        <form method="post" action="{{ url_for('pro_keys_rotate') }}"
+              onsubmit="return confirm('Создать новый ключ? Старые сообщения останутся читаемыми только на этом устройстве.')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="pro-btn pro-btn-sm" type="submit"><i class="fa-solid fa-arrows-rotate"></i> Ротировать</button>
+        </form>
+      </div>
+      {% else %}
+      <div class="pro-empty">
+        <i class="fa-solid fa-key"></i>
+        Ключи ещё не созданы. Откройте любой чат и нажмите «Включить» в баннере шифрования.
+      </div>
+      <a class="pro-btn pro-btn-primary" href="{{ url_for('chat_list') }}">
+        <i class="fa-solid fa-comments"></i> Перейти в мессенджер
+      </a>
+      {% endif %}
+    </div>
+
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-circle-info"></i> Как это работает</h3>
+      <p class="pro-sub" style="line-height:1.65">
+        Ключ создаётся в браузере (ECDH P-256) и шифруется вашим паролем (PBKDF2-SHA256).
+        Сервер хранит только зашифрованный бандл и не может прочитать переписку.
+      </p>
+      <p class="pro-sub" style="line-height:1.65;margin-top:10px">
+        Если включить восстановление, дополнительная копия ключа шифруется открытым ключом
+        платформы (RSA-OAEP). Расшифровать её может только Создатель — с вашим согласием,
+        после подтверждения пароля и 2FA, и с записью в журнале.
+      </p>
+      <div class="pro-badge pro-badge-warn" style="margin-top:10px">
+        <i class="fa-solid fa-triangle-exclamation"></i> Отключите восстановление, если не доверяете серверу
+      </div>
+    </div>
+  </div>
+
+  <div class="pro-card" style="margin-bottom:16px">
+    <div class="pro-row" style="justify-content:space-between">
+      <h3><i class="fa-solid fa-desktop" style="color:var(--primary)"></i> Активные сессии</h3>
+      <form method="post" action="{{ url_for('pro_sessions_revoke') }}"
+            onsubmit="return confirm('Завершить все сессии, включая текущую?')">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="pro-btn pro-btn-sm pro-btn-danger" type="submit">
+          <i class="fa-solid fa-power-off"></i> Завершить все
+        </button>
+      </form>
+    </div>
+    <div class="pro-table-wrap" style="margin-top:12px">
+      <table class="pro-table">
+        <thead><tr><th>IP</th><th>Устройство</th><th>Статус</th><th>Когда</th></tr></thead>
+        <tbody>
+        {% for row in history %}
+          <tr>
+            <td class="mono">{{ row.ip_address }}</td>
+            <td class="pro-sub" style="max-width:320px;overflow:hidden;text-overflow:ellipsis">{{ row.user_agent or '—' }}</td>
+            <td><span class="pro-badge {% if row.success %}pro-badge-ok{% else %}pro-badge-danger{% endif %}">
+              {{ 'успех' if row.success else 'отказ' }}</span></td>
+            <td class="pro-sub">{{ row.created_at|pro_dt }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="4" class="pro-empty"><i class="fa-solid fa-door-closed"></i>Истории нет.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {% if logs %}
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-clipboard-list"></i> Доступ к ключам</h3>
+    {% for log in logs %}
+    <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+      <div class="pro-row" style="justify-content:space-between">
+        <span class="pro-sub">{{ log.action }} · ключ #{{ log.entry_id }}</span>
+        <span class="pro-badge {% if log.success %}pro-badge-warn{% else %}pro-badge-danger{% endif %}">{{ log.created_at|pro_dt }}</span>
+      </div>
+      <div class="pro-sub">{{ log.reason }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

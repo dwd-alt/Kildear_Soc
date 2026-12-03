@@ -206,7 +206,7 @@
         <h3 style="margin: 0;"><i class="fa-solid fa-cloud-arrow-down"></i> Восстановить из файла</h3>
     </div>
     <div style="padding: 20px;">
-        <form method="POST" action="{{ url_for('admin_backup_database') }}" enctype="multipart/form-data" id="uploadForm">
+        <form method="POST" action="{{ url_for('admin_upload_backup') }}" enctype="multipart/form-data" id="uploadForm">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <label for="backup_file" class="upload-area" id="uploadArea">
                 <i class="fa-solid fa-folder-open" style="font-size: 48px; color: #6c63ff; margin-bottom: 15px; display: block;"></i>

@@ -154,11 +154,22 @@ input:checked + .toggle-slider:before { transform: translateX(24px); }
 
                 <div class="setting-item">
                     <div class="setting-info">
-                        <label>Show Followers/Following</label>
-                        <span class="setting-desc">Allow others to see your followers list</span>
+                        <label>Показывать подписчиков</label>
+                        <span class="setting-desc">Кто может видеть список ваших подписчиков</span>
                     </div>
                     <label class="toggle-switch">
-                        <input type="checkbox" name="show_followers" checked>
+                        <input type="checkbox" name="show_followers" {% if settings.show_followers %}checked{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div class="setting-item">
+                    <div class="setting-info">
+                        <label>Показывать подписки</label>
+                        <span class="setting-desc">Кто может видеть, на кого вы подписаны</span>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" name="show_following" {% if settings.show_following %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </label>
                 </div>
@@ -227,11 +238,11 @@ input:checked + .toggle-slider:before { transform: translateX(24px); }
 <script>
 document.getElementById('privacy-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const formData = new FormData(e.target);
     const data = {};
-    formData.forEach((value, key) => {
-        if (value === 'on') data[key] = true;
-        else data[key] = value;
+    e.target.querySelectorAll('input, select, textarea').forEach(el => {
+        if (!el.name) return;
+        if (el.type === 'checkbox') data[el.name] = el.checked;
+        else data[el.name] = el.value;
     });
 
     try {

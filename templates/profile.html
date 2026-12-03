@@ -397,7 +397,8 @@
   <div class="profile-header">
     <div class="avatar-wrap">
       <img src="{{ user.avatar_url }}" class="profile-avatar" alt="{{ user.username }}"/>
-      {% if user.is_verified %}<div class="verified-badge"><i class="fa-solid fa-check"></i></div>{% endif %}
+      {% if user.is_creator %}<div class="verified-badge" style="background:linear-gradient(135deg,#ffc107,#ff8f00)"><i class="fa-solid fa-crown"></i></div>
+      {% elif user.is_verified %}<div class="verified-badge"><i class="fa-solid fa-check"></i></div>{% endif %}
     </div>
 
     <div class="profile-meta">
@@ -405,7 +406,18 @@
         <div class="display-name">
           {{ user.display_name or user.username }}
           {% if user.is_verified %}<i class="fa-solid fa-circle-check verified-icon" style="font-size:16px;color:var(--accent)"></i>{% endif %}
-          {% if user.is_admin %}
+          {% if user.is_bot %}
+          <span style="background: var(--primary); color:#fff; padding: 2px 8px; border-radius: 20px; font-size: 11px;">БОТ</span>
+          {% endif %}
+          {% if user.is_creator %}
+          <span style="background:linear-gradient(135deg,#ffc10730,#ff572230);color:#ffd166;border:1px solid #ffc10760;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600;">
+            <i class="fa-solid fa-crown"></i> Создатель
+          </span>
+          {% elif user.is_developer %}
+          <span style="background:#f59e0b20;color:#f59e0b;padding:2px 8px;border-radius:20px;font-size:11px;">Разработчик</span>
+          {% elif user.is_curator %}
+          <span style="background:#22c55e20;color:#22c55e;padding:2px 8px;border-radius:20px;font-size:11px;">Куратор</span>
+          {% elif user.is_admin %}
           <span class="admin-badge" style="background: #6c63ff20; color: #6c63ff; padding: 2px 8px; border-radius: 20px; font-size: 11px;">Админ</span>
           {% elif user.is_moderator %}
           <span class="moderator-badge" style="background: #17a2b820; color: #17a2b8; padding: 2px 8px; border-radius: 20px; font-size: 11px;">Модератор</span>
@@ -443,11 +455,11 @@
             <span class="stat-value">{{ user.post_count }}</span>
             <span class="stat-label">Постов</span>
           </div>
-          <div class="stat-item" onclick="showFollowers()">
+          <div class="stat-item" onclick="location.href='{{ url_for('followers_page', username=user.username) }}'" style="cursor:pointer">
             <span class="stat-value">{{ user.follower_count }}</span>
             <span class="stat-label">Подписчиков</span>
           </div>
-          <div class="stat-item" onclick="showFollowing()">
+          <div class="stat-item" onclick="location.href='{{ url_for('following_page', username=user.username) }}'" style="cursor:pointer">
             <span class="stat-value">{{ user.following_count }}</span>
             <span class="stat-label">Подписок</span>
           </div>
@@ -567,6 +579,34 @@
   </div>
 
   <!-- Tabs -->
+  {% if pinned %}
+  <div class="pinned-post" style="margin:0 0 16px;padding:14px;background:var(--card);border:1px solid var(--border);border-radius:14px;">
+    <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">
+      <i class="fa-solid fa-thumbtack"></i> Закреплённый пост
+    </div>
+    <a href="{{ url_for('view_post', post_id=pinned.id) }}" style="color:var(--text);text-decoration:none;">
+      <div style="white-space:pre-wrap;">{{ pinned.content[:400] }}</div>
+    </a>
+    {% if pinned.media_url and pinned.media_type == 'image' %}
+    <img src="{{ pinned.media_url }}" alt="" style="max-width:100%;border-radius:10px;margin-top:8px;">
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if is_blocked %}
+  <div class="empty-state" style="padding:40px; text-align:center; background:var(--card); border-radius:var(--radius-lg); margin-bottom:20px;">
+    <i class="fa-solid fa-ban" style="font-size:34px; color:var(--text-muted);"></i>
+    <h3 style="margin:12px 0 6px;">Пользователь заблокирован</h3>
+    <p style="color:var(--text-muted); margin:0;">Разблокируйте его в настройках, чтобы снова видеть посты.</p>
+  </div>
+  {% elif is_private_locked %}
+  <div class="empty-state" style="padding:40px; text-align:center; background:var(--card); border-radius:var(--radius-lg); margin-bottom:20px;">
+    <i class="fa-solid fa-lock" style="font-size:34px; color:var(--text-muted);"></i>
+    <h3 style="margin:12px 0 6px;">Это закрытый профиль</h3>
+    <p style="color:var(--text-muted); margin:0;">Подпишитесь на пользователя, чтобы видеть его публикации.</p>
+  </div>
+  {% endif %}
+
   <div class="profile-tabs">
     <a href="?tab=posts"   class="tab-btn {% if tab=='posts'  %}active{% endif %}"><i class="fa-solid fa-grid-2"></i> Посты</a>
     <a href="?tab=videos"  class="tab-btn {% if tab=='videos' %}active{% endif %}"><i class="fa-solid fa-film"></i> Видео</a>

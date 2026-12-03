@@ -214,7 +214,8 @@
       {% for u in users %}
       <div class="person-card">
         <a href="{{ url_for('profile', username=u.username) }}">
-          <img src="{{ u.avatar }}" class="avatar avatar-md" alt="{{ u.username }}"/>
+          <img src="{{ u.avatar_url }}" class="avatar avatar-md" alt="{{ u.username }}"
+               loading="lazy" onerror="this.src='/static/default_avatar.png'"/>
         </a>
         <a href="{{ url_for('profile', username=u.username) }}" class="pname">
           {{ u.display_name or u.username }}
@@ -246,7 +247,8 @@
       {% for post in posts %}
       <a href="{{ url_for('view_post', post_id=post.id) }}" class="result-post">
         <div class="result-author">
-          <img src="{{ post.author.avatar }}" class="avatar avatar-xs" alt=""/>
+          <img src="{{ post.author.avatar_url }}" class="avatar avatar-xs" alt=""
+               loading="lazy" onerror="this.src='/static/default_avatar.png'"/>
           <span class="rname">{{ post.author.display_name or post.author.username }}</span>
           <span class="rhandle">@{{ post.author.username }}</span>
           <span style="margin-left:auto;font-size:11px;color:var(--text-dim)">{{ post.created_at.strftime('%b %d') }}</span>
@@ -279,7 +281,8 @@
     <div class="community-grid">
       {% for g in groups %}
       <a href="{{ url_for('group_detail', slug=g.slug) }}" class="community-card">
-        <img src="{{ g.avatar }}" alt="{{ g.name }}"/>
+        <img src="{{ g.avatar_url }}" alt="{{ g.name }}"
+             loading="lazy" onerror="this.src='/static/default_group.png'"/>
         <div class="community-info">
           <div class="cname">{{ g.name }}</div>
           <div class="cdesc">{{ g.description[:60] }}{% if g.description|length > 60 %}…{% endif %}</div>
@@ -304,7 +307,8 @@
     <div class="community-grid">
       {% for c in channels %}
       <a href="{{ url_for('channel_detail', slug=c.slug) }}" class="community-card">
-        <img src="{{ c.avatar }}" alt="{{ c.name }}"/>
+        <img src="{{ c.avatar_url }}" alt="{{ c.name }}"
+             loading="lazy" onerror="this.src='/static/default_channel.png'"/>
         <div class="community-info">
           <div class="cname">{{ c.name }}</div>
           <div class="cdesc">{{ c.description[:60] }}{% if c.description|length > 60 %}…{% endif %}</div>

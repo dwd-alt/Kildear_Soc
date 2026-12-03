@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Проверка безопасности — Kildear</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 20% 10%, #1a1730, #07070f 60%);
+      color: #e8e8f2; font-family: 'DM Sans', system-ui, sans-serif; padding: 24px;
+    }
+    .card {
+      max-width: 460px; width: 100%; text-align: center; padding: 40px 30px;
+      background: rgba(18,18,31,.9); border: 1px solid rgba(124,111,255,.3);
+      border-radius: 22px; box-shadow: 0 30px 80px rgba(0,0,0,.55);
+    }
+    .shield { font-size: 42px; margin-bottom: 14px; }
+    h1 { font-size: 21px; margin: 0 0 8px; }
+    p { color: #a5a5bd; font-size: 14px; line-height: 1.6; margin: 0 0 20px; }
+    .bar { height: 8px; background: rgba(255,255,255,.07); border-radius: 99px; overflow: hidden; margin-bottom: 10px; }
+    .bar > div { height: 100%; width: 0%; background: linear-gradient(90deg, #7c6fff, #00d4ff); transition: width .2s; }
+    .status { font-size: 12px; color: #8f8fa8; min-height: 18px; }
+    .error { color: #ff8b8b; font-size: 13px; margin-top: 10px; display: none; }
+    .brand { margin-top: 22px; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: #55556b; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="shield">🛡️</div>
+    <h1>Проверяем, что вы человек</h1>
+    <p>Идёт повышенная нагрузка на сервер. Браузер решит небольшую задачу — это займёт пару секунд.</p>
+    <div class="bar"><div id="bar"></div></div>
+    <div class="status" id="status">Подготовка…</div>
+    <div class="error" id="error"></div>
+    <div class="brand">Kildear Security</div>
+  </div>
+  <script>
+    (function () {
+      var seed = "{{ seed }}";
+      var difficulty = {{ difficulty }};
+      var nextUrl = "{{ next_url|e }}";
+      var prefix = new Array(difficulty + 1).join('0');
+      var bar = document.getElementById('bar');
+      var status = document.getElementById('status');
+      var errorBox = document.getElementById('error');
+      var nonce = 0;
+      var CHUNK = 2000;
+
+      async function sha256hex(text) {
+        var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+        return Array.from(new Uint8Array(buf)).map(function (b) {
+          return b.toString(16).padStart(2, '0');
+        }).join('');
+      }
+
+      async function work() {
+        if (!window.crypto || !crypto.subtle) {
+          errorBox.style.display = 'block';
+          errorBox.textContent = 'Браузер не поддерживает WebCrypto. Включите HTTPS и обновите браузер.';
+          return;
+        }
+        for (var round = 0; round < 400; round++) {
+          for (var i = 0; i < CHUNK; i++) {
+            var hex = await sha256hex(seed + ':' + nonce.toString(16));
+            if (hex.indexOf(prefix) === 0) {
+              status.textContent = 'Готово, перенаправляем…';
+              bar.style.width = '100%';
+              await fetch('/challenge', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': "{{ csrf_token() }}" },
+                body: JSON.stringify({ seed: seed, nonce: nonce.toString(16) })
+              }).then(function (res) {
+                if (!res.ok) throw new Error('Сервер отклонил проверку');
+                window.location.href = nextUrl || '/';
+              }).catch(function (err) {
+                errorBox.style.display = 'block';
+                errorBox.textContent = err.message;
+              });
+              return;
+            }
+            nonce++;
+          }
+          bar.style.width = Math.min(95, (round + 1) * 6) + '%';
+          status.textContent = 'Проверено ' + nonce.toLocaleString('ru-RU') + ' вариантов…';
+          await new Promise(function (r) { setTimeout(r, 0); });
+        }
+        errorBox.style.display = 'block';
+        errorBox.textContent = 'Не удалось пройти проверку. Перезагрузите страницу.';
+      }
+
+      work();
+    })();
+  </script>
+</body>
+</html>

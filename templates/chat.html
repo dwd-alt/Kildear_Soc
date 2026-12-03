@@ -766,6 +766,76 @@
     background: rgba(255,255,255,0.05);
   }
 
+  /* Pinned messages */
+  .pinned-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(124, 111, 255, 0.09);
+    font-size: 12.5px;
+  }
+  .pinned-bar-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  #pinnedBarText {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+    font-weight: 600;
+  }
+  #pinnedBarMeta { color: var(--text-dim); font-size: 10.5px; }
+  .pinned-bar-action {
+    border: none;
+    background: transparent;
+    color: var(--primary);
+    cursor: pointer;
+    font-size: 12px;
+    padding: 2px 5px;
+    border-radius: 6px;
+  }
+  .pinned-bar-action:hover { background: rgba(124,111,255,.15); }
+
+  .message-pinned-label {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    color: var(--primary);
+    margin-bottom: 3px;
+    opacity: 0.85;
+  }
+  .message-location {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    padding: 5px 9px;
+    border-radius: 8px;
+    background: rgba(74, 222, 128, 0.08);
+    border: 1px solid rgba(74, 222, 128, 0.22);
+    color: #4ade80;
+    font-size: 12px;
+    text-decoration: none;
+  }
+  .message-hashtag {
+    color: var(--primary);
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .message-hashtag:hover { text-decoration: underline; }
+  .message-action-btn.active { color: var(--primary); }
+  .message-action-btn.saved { color: #ffd166; }
+  .message.highlight .message-bubble {
+    box-shadow: 0 0 0 2px rgba(124, 111, 255, 0.6);
+  }
+
   /* Message Reactions */
   .message-reactions {
     display: flex;
@@ -840,6 +910,7 @@
     cursor: pointer;
   }
 </style>
+<link rel="stylesheet" href="{{ url_for('static', filename='messenger.css') }}">
 {% endblock %}
 
 {% block content %}
@@ -869,8 +940,16 @@
       <div class="chat-info" onclick="location.href='{{ url_for('profile', username=partner.username) }}'">
         <div class="chat-name">
           {{ partner.display_name or partner.username }}
+          {% if partner.is_creator %}
+          <span class="pro-badge pro-badge-creator" style="font-size:10px;padding:1px 7px">
+            <i class="fa-solid fa-crown"></i>
+          </span>
+          {% endif %}
           {% if partner.is_verified %}
           <i class="fa-solid fa-circle-check" style="color: var(--primary); font-size: 0.9rem;"></i>
+          {% endif %}
+          {% if partner.is_bot %}
+          <span class="pro-badge pro-badge-info" style="font-size:9px;padding:1px 6px">bot</span>
           {% endif %}
         </div>
         <div class="chat-status" id="partnerStatus">
@@ -882,9 +961,20 @@
         </div>
       </div>
       <div class="chat-actions">
-        <button class="chat-action-btn" onclick="startCall('audio')" title="Voice call">
+        <button class="chat-action-btn" id="chatSearchBtn" title="Поиск по чату (Ctrl+F)">
+          <i class="fa-solid fa-magnifying-glass"></i>
+        </button>
+        {% if not partner.is_bot %}
+        <button class="chat-action-btn" onclick="startCall('audio')" title="Аудиозвонок">
           <i class="fa-solid fa-phone"></i>
         </button>
+        <button class="chat-action-btn" onclick="startCall('video')" title="Видеозвонок">
+          <i class="fa-solid fa-video"></i>
+        </button>
+        <a class="chat-action-btn" href="{{ url_for('calls_page') }}" title="История звонков">
+          <i class="fa-solid fa-clock-rotate-left"></i>
+        </a>
+        {% endif %}
         <button class="chat-action-btn" onclick="toggleEmojiPicker()" title="Emoji">
           <i class="fa-regular fa-face-smile"></i>
         </button>
@@ -892,6 +982,16 @@
           <i class="fa-regular fa-face-laugh"></i>
         </button>
       </div>
+    </div>
+
+    <!-- Поиск по чату -->
+    <div class="chat-search-bar" id="chatSearchBar">
+      <i class="fa-solid fa-magnifying-glass" style="color:var(--text-muted);font-size:12px"></i>
+      <input type="text" id="chatSearchInput" placeholder="Поиск по сообщениям…" autocomplete="off">
+      <span class="chat-search-count" id="chatSearchCount"></span>
+      <button type="button" class="chat-action-btn" onclick="toggleSearchBar(false)" title="Закрыть">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
     </div>
 
     <!-- Blocked Overlay -->
@@ -902,10 +1002,34 @@
       <button class="btn btn-primary" onclick="unblockUser()">Unblock user</button>
     </div>
 
+    <!-- Шифрование -->
+    <div id="encryptionBanner" style="display:none;align-items:center;gap:10px;padding:9px 16px;
+         background:rgba(108,99,255,.12);border-bottom:1px solid var(--border);font-size:13px;">
+      <i class="fa-solid fa-lock" style="color:var(--primary)"></i>
+      <span id="encryptionBannerText" style="flex:1;">Включите сквозное шифрование переписки</span>
+      <button type="button" class="btn btn-primary btn-sm" id="encryptionBannerBtn"
+              style="padding:5px 12px;font-size:12px;">Включить</button>
+    </div>
+
+    <!-- Pinned messages -->
+    <div class="pinned-bar" id="pinnedBar" style="display:none">
+      <i class="fa-solid fa-thumbtack" style="color:var(--primary)"></i>
+      <div class="pinned-bar-text">
+        <span id="pinnedBarText"></span>
+        <small id="pinnedBarMeta"></small>
+      </div>
+      <button type="button" class="pinned-bar-action" onclick="scrollToPinned()" title="Перейти">Перейти</button>
+      <button type="button" class="pinned-bar-action" onclick="unpinLatest()" title="Открепить">×</button>
+    </div>
+
     <!-- Messages Area -->
     <div class="messages-area" id="messagesArea" {% if is_blocked %}style="display: none;"{% endif %}>
       <div style="text-align: center; padding: 40px;">Loading messages...</div>
     </div>
+
+    <button type="button" class="scroll-bottom-btn" id="scrollBottomBtn" title="Вниз">
+      <i class="fa-solid fa-arrow-down"></i><span class="badge"></span>
+    </button>
 
     <!-- Typing Indicator -->
     <div class="typing-indicator" id="typingIndicator">
@@ -928,15 +1052,37 @@
     <!-- Input Area -->
     <div class="chat-input-area" id="chatInputArea" {% if is_blocked %}style="display: none;"{% endif %}>
       <div class="input-wrapper">
+        {% if partner.is_bot %}
+        <button type="button" class="bot-cmd-btn" id="botCmdBtn"
+                title="Команды бота — нажмите «/» или Ctrl+/" aria-label="Команды бота">/</button>
+        {% endif %}
+        <div class="composer-tools">
+          <button type="button" class="composer-btn" onclick="toggleEmojiPicker()" title="Эмодзи">
+            <i class="fa-regular fa-face-smile"></i>
+          </button>
+          <button type="button" class="composer-btn" onclick="toggleStickerPicker()" title="Стикеры">
+            <i class="fa-regular fa-face-laugh"></i>
+          </button>
+          <button type="button" class="composer-btn" onclick="sendLocation()" title="Отправить геометку">
+            <i class="fa-solid fa-location-dot"></i>
+          </button>
+        </div>
         <textarea id="messageInput"
                   placeholder="Message @{{ partner.username }}..."
                   rows="1"
+                  aria-label="Текст сообщения"
                   onkeydown="handleKeyPress(event)"
                   oninput="handleInputChange()"></textarea>
-        <button class="send-btn" id="sendBtn" onclick="sendMessage()" disabled>
+        <button class="send-btn" id="sendBtn" onclick="sendMessage()" disabled title="Отправить">
           <i class="fa-regular fa-paper-plane"></i>
         </button>
       </div>
+      {% if partner.is_bot %}
+      <div style="font-size:11px;color:var(--text-muted);padding:7px 8px 0">
+        <i class="fa-solid fa-terminal"></i>
+        Нажмите <strong style="color:#b9b0ff">/</strong> — палитра команд бота, или введите команду вручную
+      </div>
+      {% endif %}
     </div>
 
     <!-- Emoji Picker - справа -->
@@ -984,19 +1130,31 @@
     <button class="context-menu-reaction-btn" onclick="addReaction('😮')">😮</button>
     <button class="context-menu-reaction-btn" onclick="addReaction('😢')">😢</button>
     <button class="context-menu-reaction-btn" onclick="addReaction('🔥')">🔥</button>
+    <button class="context-menu-reaction-btn" onclick="addReaction('🎉')">🎉</button>
+    <button class="context-menu-reaction-btn" onclick="addReaction('👏')">👏</button>
+    <button class="context-menu-reaction-btn" onclick="addReaction('💯')">💯</button>
+    <button class="context-menu-reaction-btn" onclick="addReaction('🤔')">🤔</button>
+    <button class="context-menu-reaction-btn" onclick="addReaction('😡')">😡</button>
+    <button class="context-menu-reaction-btn" onclick="addReaction('🥰')">🥰</button>
   </div>
   <div class="context-menu-divider"></div>
   <button class="context-menu-item" onclick="contextMenuReply()">
-    <i class="fa-regular fa-reply"></i> Reply
+    <i class="fa-regular fa-reply"></i> Ответить
   </button>
   <button class="context-menu-item" onclick="contextMenuForward()">
-    <i class="fa-regular fa-share-from-square"></i> Forward
+    <i class="fa-regular fa-share-from-square"></i> Переслать
+  </button>
+  <button class="context-menu-item" id="contextMenuPinBtn" onclick="contextMenuPin()">
+    <i class="fa-solid fa-thumbtack"></i> Закрепить
+  </button>
+  <button class="context-menu-item" id="contextMenuSaveBtn" onclick="contextMenuSave()">
+    <i class="fa-regular fa-star"></i> В избранное
   </button>
   <button class="context-menu-item" id="contextMenuEdit" onclick="contextMenuEdit()" style="display: none;">
-    <i class="fa-regular fa-pen-to-square"></i> Edit
+    <i class="fa-regular fa-pen-to-square"></i> Изменить
   </button>
   <button class="context-menu-item" id="contextMenuDelete" onclick="contextMenuDelete()" style="display: none;">
-    <i class="fa-regular fa-trash-can" style="color: var(--danger);"></i> Delete
+    <i class="fa-regular fa-trash-can" style="color: var(--danger);"></i> Удалить
   </button>
 </div>
 
@@ -1037,6 +1195,14 @@
 
 <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
 <script>
+  window.KD_BOT = {
+    isBot: {{ 'true' if partner.is_bot else 'false' }},
+    username: {{ partner.username|tojson }},
+    commands: {{ (partner.bot_commands or '[]')|tojson }}
+  };
+</script>
+<script src="{{ url_for('static', filename='messenger.js') }}"></script>
+<script>
 // ============================================================
 // INITIALIZATION
 // ============================================================
@@ -1051,6 +1217,87 @@ const currentUserId = parseInt(document.getElementById('currentUserId').value);
 const partnerId = parseInt(document.getElementById('partnerId').value);
 const partnerUsername = document.getElementById('partnerUsername').value;
 const room = [currentUserId, partnerId].sort().join('_');
+
+// Глобальные данные для звонков и шифрования (static/calls.js, static/crypto.js)
+window.KD = {
+  userId: currentUserId,
+  partnerId: partnerId,
+  partnerName: partnerUsername,
+  partnerAvatar: "{{ partner.avatar_url }}",
+  partnerIsBot: {{ 'true' if partner.is_bot else 'false' }}
+};
+
+// ============================================================
+// E2E-ШИФРОВАНИЕ (ECDH + AES-GCM)
+// ============================================================
+let partnerPublicKey = null;
+
+async function loadPartnerPublicKey() {
+  try {
+    const res = await fetch(`/api/user/${encodeURIComponent(partnerUsername)}/public_key`);
+    if (res.ok) {
+      const data = await res.json();
+      partnerPublicKey = data.public_key || null;
+    }
+  } catch (e) {
+    console.warn('Не удалось получить публичный ключ', e);
+  }
+}
+
+function setEncryptionBanner(text, buttonText) {
+  const banner = document.getElementById('encryptionBanner');
+  const label = document.getElementById('encryptionBannerText');
+  const btn = document.getElementById('encryptionBannerBtn');
+  if (!banner || !label || !btn) return;
+  if (!text) { banner.style.display = 'none'; return; }
+  label.textContent = text;
+  btn.textContent = buttonText;
+  banner.style.display = 'flex';
+}
+
+async function setupEncryption() {
+  if (!window.KDCrypto || !KDCrypto.available()) return;
+  if (window.KD && window.KD.partnerIsBot) {
+    setEncryptionBanner(null);
+    return;
+  }
+  await loadPartnerPublicKey();
+  const hasKeys = await KDCrypto.hasKeys();
+  const btn = document.getElementById('encryptionBannerBtn');
+  if (btn) btn.onclick = unlockEncryption;
+
+  if (hasKeys && KDCrypto.isReady()) {
+    setEncryptionBanner(null);
+  } else if (hasKeys) {
+    setEncryptionBanner('Переписка зашифрована. Введите пароль, чтобы прочитать сообщения.', 'Разблокировать');
+  } else {
+    setEncryptionBanner('Включите сквозное шифрование: сервер не сможет читать ваши сообщения.', 'Включить');
+  }
+}
+
+async function unlockEncryption() {
+  if (!window.KDCrypto) return;
+  const hasKeys = await KDCrypto.hasKeys();
+  const pw = prompt(hasKeys
+    ? 'Введите пароль аккаунта для расшифровки переписки'
+    : 'Придумайте пароль для ключа шифрования (минимум 8 символов)');
+  if (!pw) return;
+  if (pw.length < 8) {
+    toast('Пароль слишком короткий', 'error');
+    return;
+  }
+  try {
+    if (hasKeys) await KDCrypto.unlock(pw);
+    else await KDCrypto.generate(pw);
+    setEncryptionBanner(null);
+    toast('Шифрование активировано', 'success');
+    await loadMessages();
+  } catch (e) {
+    toast(e.message || 'Не удалось разблокировать шифрование', 'error');
+  }
+}
+
+document.addEventListener('DOMContentLoaded', setupEncryption);
 
 let lastMessageId = 0;
 let currentReplyTo = null;
@@ -1100,6 +1347,7 @@ socket.emit('join_chat', { room: room });
 document.addEventListener('DOMContentLoaded', function() {
   loadConversations();
   loadMessages();
+  loadPinned();
   startPolling();
   loadStickers();
 
@@ -1224,6 +1472,16 @@ async function loadMessages() {
     let maxId = 0;
 
     for (const msg of data.messages) {
+      if (msg.is_encrypted && window.KDCrypto) {
+        const plain = await KDCrypto.decrypt(msg);
+        msg.content = plain === null
+          ? '🔒 Зашифрованное сообщение (нажмите «Разблокировать»)'
+          : plain;
+        if (msg.reply_to && msg.reply_to.is_encrypted) {
+          const rp = await KDCrypto.decrypt(msg.reply_to);
+          msg.reply_to.content = rp === null ? '🔒 Зашифровано' : rp;
+        }
+      }
       const msgDate = new Date(msg.created_at).toDateString();
       if (msgDate !== lastDate) {
         html += `<div class="date-separator"><span>${formatDate(msg.created_at)}</span></div>`;
@@ -1285,20 +1543,38 @@ function renderMessage(msg) {
     reactionsHtml += '</div>';
   }
 
+  let locationHtml = '';
+  if (msg.latitude !== null && msg.latitude !== undefined && msg.longitude !== null && msg.longitude !== undefined) {
+    const lat = Number(msg.latitude), lng = Number(msg.longitude);
+    const label = msg.location_name || 'Геометка';
+    locationHtml = `
+      <a class="message-location" target="_blank" rel="noopener"
+         href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=16/${lat}/${lng}">
+        <i class="fa-solid fa-location-dot"></i>
+        <span>${escapeHtml(label)}</span>
+      </a>`;
+  }
+
   return `
     <div class="message ${isOwn ? 'own' : ''}" id="msg-${msg.id}" data-message-id="${msg.id}" data-owner="${isOwn ? 'own' : 'other'}">
       <div class="message-actions">
-        <button class="message-action-btn" onclick="replyToMessage(${msg.id}, '${escapeJs(msg.content || '')}', '${escapeJs(msg.sender_username || '')}')" title="Reply">
+        <button class="message-action-btn" onclick="replyToMessage(${msg.id}, '${escapeJs(msg.content || '')}', '${escapeJs(msg.sender_username || '')}')" title="Ответить">
           <i class="fa-regular fa-reply"></i>
         </button>
-        <button class="message-action-btn" onclick="openForwardModal(${msg.id})" title="Forward">
+        <button class="message-action-btn" onclick="openForwardModal(${msg.id})" title="Переслать">
           <i class="fa-regular fa-share-from-square"></i>
         </button>
+        <button class="message-action-btn ${msg.is_pinned ? 'active' : ''}" onclick="togglePin(${msg.id})" title="${msg.is_pinned ? 'Открепить' : 'Закрепить'}">
+          <i class="fa-solid fa-thumbtack"></i>
+        </button>
+        <button class="message-action-btn ${msg.is_saved ? 'saved' : ''}" data-save-for="${msg.id}" onclick="toggleSaved(${msg.id}, this)" title="${msg.is_saved ? 'Убрать из избранного' : 'В избранное'}">
+          <i class="fa-${msg.is_saved ? 'solid' : 'regular'} fa-star"></i>
+        </button>
         ${isOwn ? `
-          <button class="message-action-btn" onclick="openEditModal(${msg.id}, '${escapeJs(msg.content || '')}')" title="Edit">
+          <button class="message-action-btn" onclick="openEditModal(${msg.id}, '${escapeJs(msg.content || '')}')" title="Изменить">
             <i class="fa-regular fa-pen-to-square"></i>
           </button>
-          <button class="message-action-btn delete" onclick="deleteMessage(${msg.id})" title="Delete">
+          <button class="message-action-btn delete" onclick="deleteMessage(${msg.id})" title="Удалить">
             <i class="fa-regular fa-trash-can"></i>
           </button>
         ` : ''}
@@ -1310,7 +1586,9 @@ function renderMessage(msg) {
       ` : ''}
       <div class="message-bubble">
         ${replyHtml}
-        <div>${escapeHtml(msg.content || '')}</div>
+        ${msg.is_pinned ? '<div class="message-pinned-label"><i class="fa-solid fa-thumbtack"></i> Закреплено</div>' : ''}
+        <div>${formatMessageContent(msg.content || '')}</div>
+        ${locationHtml}
         ${editedHtml}
         ${reactionsHtml}
         <div class="message-time">
@@ -1322,17 +1600,26 @@ function renderMessage(msg) {
   `;
 }
 
+function formatMessageContent(text) {
+  var html = escapeHtml(text || '');
+  return html.replace(/(^|\s)(#[\wА-Яа-яЁё_]{2,50})/g, function (match, prefix, tag) {
+    var name = tag.substring(1);
+    return prefix + '<a class="message-hashtag" href="/hashtag/' + encodeURIComponent(name) + '">' + tag + '</a>';
+  });
+}
+
 // ============================================================
 // SEND MESSAGE
 // ============================================================
 
-async function sendMessage() {
+async function sendMessage(extra) {
+  extra = extra || {};
   const input = document.getElementById('messageInput');
   const content = input.value.trim();
   const sendBtn = document.getElementById('sendBtn');
   const now = Date.now();
 
-  if (!content) return;
+  if (!content && !extra.location_name) return;
 
   // Prevent rapid duplicate sends
   if (now - lastSentTime < 500 && lastSentContent === content) {
@@ -1343,16 +1630,41 @@ async function sendMessage() {
   sendBtn.disabled = true;
 
   try {
+    let payload = {
+      content: content,
+      reply_to_id: currentReplyTo
+    };
+
+    // Сквозное шифрование: если у собеседника есть ключ и хранилище разблокировано
+    if (window.KDCrypto && KDCrypto.isReady() && partnerPublicKey) {
+      try {
+        const encrypted = await KDCrypto.encryptFor(partnerPublicKey, content);
+        payload = {
+          content: encrypted.content,
+          is_encrypted: true,
+          encrypted_key: encrypted.encrypted_key,
+          iv: encrypted.iv,
+          reply_to_id: currentReplyTo
+        };
+      } catch (err) {
+        console.warn('Шифрование не удалось, отправляем как есть:', err);
+        toast('Не удалось зашифровать сообщение — отправлено без шифрования', 'warning');
+      }
+    }
+
+    if (extra.location_name) {
+      payload.location_name = extra.location_name;
+      payload.latitude = extra.latitude;
+      payload.longitude = extra.longitude;
+    }
+
     const response = await fetch(`/api/messages/${partnerUsername}/send`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRFToken': document.getElementById('csrfToken').value
       },
-      body: JSON.stringify({
-        content: content,
-        reply_to_id: currentReplyTo
-      })
+      body: JSON.stringify(payload)
     });
 
     const data = await response.json();
@@ -1367,7 +1679,7 @@ async function sendMessage() {
       updateSendButton();
 
       // Show temporary message while waiting for confirmation
-      showTempMessage(content);
+      showTempMessage(content || ('📍 ' + extra.location_name));
 
       loadConversations();
     } else {
@@ -1380,6 +1692,25 @@ async function sendMessage() {
     sendBtn.disabled = false;
     input.focus();
   }
+}
+
+async function sendLocation() {
+  if (!navigator.geolocation) {
+    toast('Геолокация не поддерживается браузером', 'error');
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(async function (position) {
+    const latitude = position.coords.latitude;
+    const longitude = position.coords.longitude;
+    const name = window.prompt('Название места', 'Моя геолокация') || 'Моя геолокация';
+    await sendMessage({
+      location_name: name.substring(0, 120),
+      latitude: latitude,
+      longitude: longitude
+    });
+  }, function () {
+    toast('Не удалось получить геолокацию. Разрешите доступ в браузере.', 'error');
+  }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
 }
 
 function showTempMessage(content) {
@@ -1549,6 +1880,104 @@ function contextMenuDelete() {
   if (contextMessageId) {
     deleteMessage(contextMessageId);
     hideContextMenu();
+  }
+}
+
+function contextMenuPin() {
+  if (contextMessageId) {
+    togglePin(contextMessageId);
+    hideContextMenu();
+  }
+}
+
+function contextMenuSave() {
+  if (contextMessageId) {
+    toggleSaved(contextMessageId);
+    hideContextMenu();
+  }
+}
+
+// ============================================================
+// PINNED / SAVED MESSAGES
+// ============================================================
+
+let pinnedMessages = [];
+
+async function loadPinned() {
+  try {
+    const response = await fetch(`/api/messages/${partnerUsername}/pinned`);
+    const data = await response.json();
+    pinnedMessages = data.messages || [];
+    renderPinnedBar();
+  } catch (error) {
+    console.warn('pinned load failed', error);
+  }
+}
+
+function renderPinnedBar() {
+  const bar = document.getElementById('pinnedBar');
+  if (!bar) return;
+  if (!pinnedMessages.length) {
+    bar.style.display = 'none';
+    return;
+  }
+  const latest = pinnedMessages[0];
+  bar.style.display = 'flex';
+  document.getElementById('pinnedBarText').textContent =
+    (latest.content || 'Сообщение').substring(0, 120);
+  document.getElementById('pinnedBarMeta').textContent =
+    pinnedMessages.length > 1
+      ? `@${latest.sender_username} · ещё ${pinnedMessages.length - 1}`
+      : `@${latest.sender_username}`;
+}
+
+function scrollToPinned() {
+  if (!pinnedMessages.length) return;
+  const target = document.getElementById(`msg-${pinnedMessages[0].id}`);
+  if (target) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.classList.add('highlight');
+    setTimeout(() => target.classList.remove('highlight'), 1800);
+  }
+}
+
+async function unpinLatest() {
+  if (pinnedMessages.length) await togglePin(pinnedMessages[0].id);
+}
+
+async function togglePin(messageId) {
+  try {
+    const response = await fetch(`/api/messages/${messageId}/pin`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': document.getElementById('csrfToken').value }
+    });
+    const data = await response.json();
+    if (data.success) {
+      await loadPinned();
+      toast(data.is_pinned ? 'Сообщение закреплено' : 'Сообщение откреплено', 'success');
+    }
+  } catch (error) {
+    toast('Не удалось закрепить сообщение', 'error');
+  }
+}
+
+async function toggleSaved(messageId, button) {
+  try {
+    const response = await fetch(`/api/messages/${messageId}/save`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': document.getElementById('csrfToken').value }
+    });
+    const data = await response.json();
+    if (!data.success) return;
+    const btn = button || document.querySelector(`[data-save-for="${messageId}"]`);
+    if (btn) {
+      btn.classList.toggle('saved', data.saved);
+      const icon = btn.querySelector('i');
+      if (icon) icon.className = `fa-${data.saved ? 'solid' : 'regular'} fa-star`;
+    }
+    toast(data.saved ? 'Добавлено в избранное' : 'Удалено из избранного', 'success');
+  } catch (error) {
+    toast('Не удалось изменить избранное', 'error');
   }
 }
 
@@ -1919,10 +2348,15 @@ function startPolling() {
 // WEBSOCKET EVENTS
 // ============================================================
 
-socket.on('new_message', function(data) {
+socket.on('new_message', async function(data) {
   // Check if message already exists
   const existingMsg = document.getElementById(`msg-${data.id}`);
   if (existingMsg) return;
+
+  if (data.is_encrypted && window.KDCrypto) {
+    const plain = await KDCrypto.decrypt(data);
+    data.content = plain === null ? '🔒 Зашифрованное сообщение' : plain;
+  }
 
   // Remove temp message if it exists
   const tempMessages = document.querySelectorAll('[data-temp="true"]');
@@ -1956,6 +2390,10 @@ socket.on('message_reacted', function(data) {
   if (data.message_id) {
     updateReactionDisplay(data.message_id, data.reactions);
   }
+});
+
+socket.on('message_pinned', function(data) {
+  loadPinned();
 });
 
 // ============================================================
@@ -2003,139 +2441,16 @@ function appendMessage(msg) {
 }
 
 // ============================================================
-// CALL FUNCTIONS (WebRTC)
+// CALLS (глобальный модуль static/calls.js)
 // ============================================================
 
-let peerConnection = null;
-let localStream = null;
-let callActive = false;
-
-const webrtcConfig = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' }
-  ]
-};
-
-async function startCall(type) {
-  if (callActive) {
-    toast('Already in a call', 'warning');
-    return;
-  }
-
-  try {
-    localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-
-    peerConnection = new RTCPeerConnection(webrtcConfig);
-
-    localStream.getTracks().forEach(track => {
-      peerConnection.addTrack(track, localStream);
-    });
-
-    peerConnection.onicecandidate = (event) => {
-      if (event.candidate) {
-        socket.emit('webrtc_ice_candidate', {
-          room: room,
-          candidate: event.candidate
-        });
-      }
-    };
-
-    const offer = await peerConnection.createOffer();
-    await peerConnection.setLocalDescription(offer);
-
-    socket.emit('webrtc_offer', {
-      room: room,
-      offer: offer
-    });
-
-    callActive = true;
-    toast(`Calling ${partnerUsername}...`, 'info');
-
-  } catch (error) {
-    console.error('Error starting call:', error);
-    toast('Cannot start call. Check microphone permissions.', 'error');
+function startCall(type) {
+  if (window.KDCalls) {
+    window.KDCalls.start(partnerId, partnerUsername, type || 'audio');
+  } else if (typeof toast === 'function') {
+    toast('Звонки не поддерживаются этим браузером', 'error');
   }
 }
-
-function endCall() {
-  if (localStream) {
-    localStream.getTracks().forEach(track => track.stop());
-    localStream = null;
-  }
-  if (peerConnection) {
-    peerConnection.close();
-    peerConnection = null;
-  }
-  callActive = false;
-}
-
-// Socket call events
-socket.on('webrtc_offer', async (data) => {
-  if (data.from === partnerId && !callActive) {
-    const accept = confirm(`Incoming call from ${partnerUsername}. Accept?`);
-    if (accept) {
-      try {
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-
-        peerConnection = new RTCPeerConnection(webrtcConfig);
-
-        localStream.getTracks().forEach(track => {
-          peerConnection.addTrack(track, localStream);
-        });
-
-        peerConnection.onicecandidate = (event) => {
-          if (event.candidate) {
-            socket.emit('webrtc_ice_candidate', {
-              room: room,
-              candidate: event.candidate
-            });
-          }
-        };
-
-        await peerConnection.setRemoteDescription(new RTCSessionDescription(data.offer));
-        const answer = await peerConnection.createAnswer();
-        await peerConnection.setLocalDescription(answer);
-
-        socket.emit('webrtc_answer', {
-          room: room,
-          answer: answer
-        });
-
-        callActive = true;
-        toast('Call connected!', 'success');
-
-      } catch (error) {
-        console.error('Error accepting call:', error);
-      }
-    } else {
-      socket.emit('call_rejected', { room: room });
-    }
-  }
-});
-
-socket.on('webrtc_answer', async (data) => {
-  if (peerConnection) {
-    await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
-    toast('Call connected!', 'success');
-  }
-});
-
-socket.on('webrtc_ice_candidate', async (data) => {
-  if (peerConnection) {
-    try {
-      await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
-    } catch (error) {
-      console.error('Error adding ICE candidate:', error);
-    }
-  }
-});
-
-socket.on('call_rejected', () => {
-  endCall();
-  toast('Call rejected', 'info');
-});
 
 // ============================================================
 // HELPER FUNCTIONS

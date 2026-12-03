@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Нет соединения — Kildear</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 0%, #1a1730, #07070f 60%);
+      color: #e8e8f2; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; padding: 24px;
+    }
+    .card {
+      max-width: 420px; width: 100%; text-align: center; padding: 40px 28px;
+      background: rgba(18,18,31,.9); border: 1px solid rgba(124,111,255,.3);
+      border-radius: 22px; box-shadow: 0 30px 80px rgba(0,0,0,.55);
+    }
+    img { width: 84px; height: 84px; border-radius: 22px; margin-bottom: 18px; }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    p { color: #a5a5bd; font-size: 14px; line-height: 1.6; margin: 0 0 22px; }
+    button {
+      border: none; border-radius: 12px; padding: 12px 26px; font-size: 15px; font-weight: 600;
+      color: #fff; background: linear-gradient(135deg, #7c6fff, #9b8fff); cursor: pointer;
+    }
+    .hint { margin-top: 16px; font-size: 12px; color: #6f6f85; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="/static/pwa/icon-192.png" alt="Kildear">
+    <h1>Нет соединения</h1>
+    <p>Похоже, пропал интернет или сервер Kildear недоступен.
+       Проверьте сеть и попробуйте снова — кэшированные страницы останутся доступны.</p>
+    <button onclick="location.reload()">Попробовать снова</button>
+    <div class="hint">Kildear · офлайн-режим</div>
+  </div>
+</body>
+</html>

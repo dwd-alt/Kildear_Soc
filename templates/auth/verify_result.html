@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Подтверждение e-mail — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page" style="max-width:640px">
+  {% set states = {
+    'expired': ('⏳', 'Ссылка истекла', 'Срок действия ссылки — 24 часа. Запросите новое письмо.', 'warning'),
+    'used': ('✅', 'Ссылка уже использована', 'Адрес уже подтверждён. Просто войдите в аккаунт.', 'success'),
+    'stale': ('📮', 'Адрес изменился', 'Ссылка была выпущена для другого адреса. Отправьте письмо заново.', 'warning'),
+    'email_taken': ('⚠️', 'Адрес занят', 'Этот e-mail уже используется другим аккаунтом.', 'danger'),
+    'invalid': ('🔗', 'Неверная ссылка', 'Ссылка повреждена или не существует. Запросите новое письмо.', 'danger'),
+    'ok': ('🎉', 'Готово', 'E-mail подтверждён.', 'success')
+  } %}
+  {% set state = states.get(status, states['invalid']) %}
+
+  <div class="pro-card" style="text-align:center;padding:40px 28px">
+    <div style="font-size:46px;margin-bottom:10px">{{ state[0] }}</div>
+    <h1 style="margin:0 0 8px;font-size:24px">{{ state[1] }}</h1>
+    <p class="pro-sub" style="font-size:15px;line-height:1.6;max-width:460px;margin:0 auto">
+      {{ state[2] }}
+    </p>
+    {% if email %}
+    <p class="pro-hint" style="margin-top:12px">Адрес: <span class="pro-mono">{{ email }}</span></p>
+    {% endif %}
+
+    <div class="pro-row" style="justify-content:center;margin-top:22px;gap:10px">
+      {% if status in ['expired', 'stale', 'invalid'] and email %}
+      <form method="post" action="{{ url_for('pro_verify_resend') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="email" value="{{ email }}">
+        <button class="pro-btn pro-btn-primary" type="submit">
+          <i class="fa-solid fa-paper-plane"></i> Отправить новое письмо
+        </button>
+      </form>
+      {% endif %}
+      {% if status == 'used' %}
+      <a class="pro-btn pro-btn-primary" href="{{ url_for('login') }}">Войти</a>
+      {% else %}
+      <a class="pro-btn" href="{{ url_for('login') }}">К входу</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <p class="pro-hint" style="text-align:center;margin-top:16px">
+    Нужна помощь? <a href="{{ url_for('pro_legal_doc', slug='terms') }}" style="color:#a99dff">Правила и поддержка</a>
+  </p>
+</div>
+{% endblock %}

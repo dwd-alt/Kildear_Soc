@@ -46,8 +46,23 @@
       <!-- media preview -->
       <div id="mediaPreviewArea" class="media-preview-area hidden"></div>
 
+      <!-- poll -->
+      <div id="pollArea" class="hidden" style="margin:.6rem 0;padding:.75rem;border:1px solid var(--border);border-radius:.7rem;">
+        <input type="text" name="poll_question" maxlength="300" placeholder="Вопрос опроса"
+               style="width:100%;padding:.55rem .7rem;border:1px solid var(--border);border-radius:.55rem;background:var(--input-bg);color:var(--text);margin-bottom:.5rem;">
+        <textarea name="poll_options" rows="3" placeholder="Вариант 1&#10;Вариант 2&#10;Вариант 3"
+                  style="width:100%;padding:.55rem .7rem;border:1px solid var(--border);border-radius:.55rem;background:var(--input-bg);color:var(--text);"></textarea>
+        <label style="display:flex;gap:.4rem;align-items:center;margin-top:.4rem;font-size:.85rem;color:var(--text-muted);">
+          <input type="checkbox" name="poll_multiple" value="1"> Несколько вариантов
+        </label>
+      </div>
+
       <div class="create-post-actions">
         <div class="media-buttons">
+          <button type="button" class="btn btn-ghost btn-sm media-btn" onclick="togglePollArea()" title="Опрос">
+            <i class="fa-solid fa-chart-simple"></i> Опрос
+          </button>
+          {% if allow_media %}
           <label class="btn btn-ghost btn-sm media-btn" title="Фото">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/>
@@ -65,6 +80,7 @@
             <input type="file" name="video" accept="video/*" class="hidden" id="videoInput"
                    onchange="previewMedia(this,'video')">
           </label>
+          {% endif %}
         </div>
         <div class="post-submit-row">
           <select name="visibility" class="visibility-select">
@@ -81,16 +97,20 @@
   <!-- FEED POSTS -->
   {% if posts.items %}
     {% for post in posts.items %}
+    {% set shown = post.repost_of if post.repost_of else post %}
     <article class="card post-card" id="post-{{ post.id }}">
+      {% if post.repost_of %}
+      <div class="repost-label"><i class="fa-solid fa-retweet"></i> @{{ post.author.username }} сделал(а) репост</div>
+      {% endif %}
       <div class="post-header">
-        <a href="{{ url_for('profile', username=post.author.username) }}" class="post-author-link">
-          <img src="{{ post.author.avatar_url }}" class="avatar avatar-sm" alt="{{ post.author.username }}">
+        <a href="{{ url_for('profile', username=shown.author.username) }}" class="post-author-link">
+          <img src="{{ shown.author.avatar_url }}" class="avatar avatar-sm" alt="{{ shown.author.username }}">
           <div class="post-author-info">
-            <span class="post-author-name">{{ post.author.display_name or post.author.username }}</span>
-            <span class="post-author-sub">@{{ post.author.username }} · <time class="rel-time" data-ts="{{ post.created_at.isoformat() }}">{{ post.created_at.strftime('%b %d') }}</time></span>
+            <span class="post-author-name">{{ shown.author.display_name or shown.author.username }}</span>
+            <span class="post-author-sub">@{{ shown.author.username }} · <time class="rel-time" data-ts="{{ shown.created_at.isoformat() }}">{{ shown.created_at.strftime('%b %d') }}</time></span>
           </div>
         </a>
-        {% if post.author_id == current_user.id %}
+        {% if post.user_id == current_user.id %}
         <div class="post-menu">
           <button class="btn btn-ghost btn-icon post-menu-btn" onclick="toggleMenu(this)">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
@@ -105,42 +125,64 @@
         {% endif %}
       </div>
 
-      {% if post.content %}
+      {% if shown.content %}
       <div class="post-body">
-        <p class="post-text {% if post.content|length > 280 %}collapsed{% endif %}" id="text-{{ post.id }}">{{ post.content }}</p>
-        {% if post.content|length > 280 %}
+        <p class="post-text {% if shown.content|length > 280 %}collapsed{% endif %}" id="text-{{ post.id }}">{{ shown.content }}</p>
+        {% if shown.content|length > 280 %}
         <button class="read-more-btn" onclick="toggleReadMore({{ post.id }})">Читать далее</button>
         {% endif %}
       </div>
       {% endif %}
 
-      {% if post.media_url %}
+      {% if shown.poll %}
+      <div class="poll-block" id="poll-{{ shown.poll.id }}">
+        <div class="poll-question">{{ shown.poll.question }}</div>
+        {% set voted_ids = shown.poll.voted_option_ids(current_user) %}
+        {% set total = shown.poll.total_votes %}
+        {% for opt in shown.poll.options.all() %}
+        {% set pct = (opt.votes_count * 100 / total)|round|int if total else 0 %}
+        <button type="button" class="poll-option {% if opt.id in voted_ids %}voted{% endif %}"
+                onclick="votePoll({{ shown.poll.id }}, {{ opt.id }})">
+          <span class="poll-fill" style="width: {{ pct }}%"></span>
+          <span class="poll-text">{{ opt.text }}</span>
+          <span class="poll-pct">{{ pct }}%</span>
+        </button>
+        {% endfor %}
+        <div class="poll-total">{{ total }} голосов{% if shown.poll.is_multiple %} · можно выбрать несколько{% endif %}</div>
+      </div>
+      {% endif %}
+
+      {% if shown.media_url %}
       <div class="post-media">
-        {% if post.media_type == 'image' %}
-        <img src="{{ post.media_url }}" alt="Изображение поста" class="post-image" loading="lazy" onclick="openLightbox(this.src, 'image')">
-        {% elif post.media_type == 'video' %}
+        {% if shown.media_type == 'image' %}
+        <img src="{{ shown.media_url }}" alt="Изображение поста" class="post-image" loading="lazy" onclick="openLightbox(this.src, 'image')">
+        {% elif shown.media_type == 'video' %}
         <video class="post-video" controls preload="metadata" playsinline>
-          <source src="{{ post.media_url }}">
+          <source src="{{ shown.media_url }}">
         </video>
         {% endif %}
       </div>
       {% endif %}
 
       <div class="post-footer">
-        <button class="post-action {% if post.is_liked_by(current_user) %}liked{% endif %}"
-                onclick="likePost({{ post.id }})">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="{% if post.is_liked_by(current_user) %}currentColor{% else %}none{% endif %}" stroke="currentColor" stroke-width="2">
+        <button class="post-action {% if shown.is_liked_by(current_user) %}liked{% endif %}"
+                onclick="likePost({{ shown.id }})">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="{% if shown.is_liked_by(current_user) %}currentColor{% else %}none{% endif %}" stroke="currentColor" stroke-width="2">
             <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
           </svg>
-          <span class="like-count" id="like-count-{{ post.id }}">{{ post.like_count }}</span>
+          <span class="like-count" id="like-count-{{ shown.id }}">{{ shown.like_count }}</span>
         </button>
 
-        <a href="{{ url_for('view_post', post_id=post.id) }}" class="post-action">
+        <a href="{{ url_for('view_post', post_id=shown.id) }}" class="post-action">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
           </svg>
-          <span id="comment-count-{{ post.id }}">{{ post.comment_count }}</span>
+          <span id="comment-count-{{ shown.id }}">{{ shown.comment_count }}</span>
         </a>
+
+        <button class="post-action" onclick="repostPost({{ shown.id }})" title="Репост">
+          <i class="fa-solid fa-retweet"></i> Репост
+        </button>
 
         <!-- ================================================================ -->
         <!-- НАЧАЛО_ДОБАВЛЕНО_ШАРИНГ_КНОПКА -->
@@ -152,9 +194,33 @@
           </svg>
           Поделиться
         </button>
+
+        <button class="post-action" id="bm-{{ post.id }}" onclick="toggleBookmarkFeed({{ post.id }}, this)" title="В закладки">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+          </svg>
+        </button>
+        <button class="post-action" onclick="notInterestedPost({{ post.id }}, this)" title="Не интересно">
+          <i class="fa-regular fa-eye-slash"></i>
+        </button>
         <!-- ================================================================ -->
         <!-- КОНЕЦ_ДОБАВЛЕНО_ШАРИНГ_КНОПКА -->
         <!-- ================================================================ -->
+      </div>
+
+      <div class="post-reactions" id="reactions-{{ shown.id }}">
+        {% set rx = reactions.get(shown.id, []) %}
+        {% for item in rx %}
+        <button class="reaction-pill {% if item.mine %}mine{% endif %}"
+                onclick="reactToPost({{ shown.id }}, '{{ item.emoji }}')">
+          {{ item.emoji }} <span>{{ item.count }}</span>
+        </button>
+        {% endfor %}
+        <div class="reaction-picker">
+          {% for emoji in ['👍','❤️','🔥','😂','😮','😢','🎉','👏','💯','🤔','😡','🥰'] %}
+          <button type="button" onclick="reactToPost({{ shown.id }}, '{{ emoji }}')">{{ emoji }}</button>
+          {% endfor %}
+        </div>
       </div>
 
       <!-- ================================================================ -->
@@ -241,7 +307,7 @@
     {% else %}
       <p class="sidebar-empty">Нет предложений.</p>
     {% endif %}
-    <a href="{{ url_for('search') }}" class="sidebar-more">Все пользователи →</a>
+    <a href="{{ url_for('people_page') }}" class="sidebar-more">Все пользователи →</a>
   </div>
 
   <div class="card sidebar-card">
@@ -364,6 +430,21 @@
 .sidebar-empty{font-size:.85rem;color:var(--text-muted)}
 .trending-tag{display:inline-block;background:rgba(124,111,255,.15);color:var(--primary);border-radius:1rem;padding:.25rem .65rem;font-size:.8rem;margin:.2rem;text-decoration:none}
 .trending-tag:hover{background:rgba(124,111,255,.28)}
+.repost-label{font-size:.8rem;color:var(--text-muted);margin-bottom:.5rem;display:flex;gap:.4rem;align-items:center}
+.poll-block{margin:.75rem 0;padding:.85rem;border:1px solid var(--border);border-radius:.8rem;background:rgba(255,255,255,.02)}
+.poll-question{font-weight:600;margin-bottom:.6rem}
+.poll-option{position:relative;display:flex;justify-content:space-between;width:100%;padding:.55rem .7rem;margin-bottom:.4rem;border:1px solid var(--border);border-radius:.55rem;background:transparent;color:var(--text);cursor:pointer;overflow:hidden;font-size:.9rem}
+.poll-option.voted{border-color:var(--primary)}
+.poll-fill{position:absolute;left:0;top:0;bottom:0;background:rgba(108,99,255,.18);z-index:0}
+.poll-text,.poll-pct{position:relative;z-index:1}
+.poll-pct{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.poll-total{font-size:.78rem;color:var(--text-muted);margin-top:.3rem}
+.post-reactions{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;padding:.4rem 0 0}
+.reaction-pill{border:1px solid var(--border);background:transparent;color:var(--text);border-radius:999px;padding:.2rem .55rem;cursor:pointer;font-size:.85rem}
+.reaction-pill.mine{border-color:var(--primary);background:rgba(108,99,255,.15)}
+.reaction-picker{display:flex;gap:.15rem;opacity:.5;transition:opacity .2s}
+.reaction-picker:hover{opacity:1}
+.reaction-picker button{border:none;background:transparent;cursor:pointer;font-size:1rem;padding:.1rem}
 </style>
 
 <script>
@@ -380,6 +461,11 @@ document.getElementById('postContent')?.addEventListener('input', function(){
 });
 
 function autoResize(el){el.style.height='auto';el.style.height=el.scrollHeight+'px'}
+
+function togglePollArea() {
+  const area = document.getElementById('pollArea');
+  if (area) area.classList.toggle('hidden');
+}
 
 function previewMedia(input, type){
   const area = document.getElementById('mediaPreviewArea');
@@ -570,5 +656,109 @@ function toast(msg, type) {
   container.appendChild(el);
   setTimeout(() => el.remove(), 4000);
 }
+
+async function reactToPost(postId, emoji) {
+  try {
+    const res = await fetch(`/post/${postId}/react`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content
+      },
+      body: JSON.stringify({ emoji: emoji })
+    });
+    const data = await res.json();
+    if (!res.ok) return;
+    const box = document.getElementById(`reactions-${postId}`);
+    if (!box) return;
+    const picker = box.querySelector('.reaction-picker');
+    box.querySelectorAll('.reaction-pill').forEach(el => el.remove());
+    (data.reactions || []).forEach(item => {
+      const btn = document.createElement('button');
+      btn.className = 'reaction-pill' + (item.mine ? ' mine' : '');
+      btn.innerHTML = `${item.emoji} <span>${item.count}</span>`;
+      btn.onclick = () => reactToPost(postId, item.emoji);
+      box.insertBefore(btn, picker);
+    });
+  } catch (e) { console.error(e); }
+}
+
+async function votePoll(pollId, optionId) {
+  try {
+    const res = await fetch(`/poll/${pollId}/vote`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content
+      },
+      body: JSON.stringify({ option_id: optionId })
+    });
+    const data = await res.json();
+    if (!res.ok) { showFlash(data.error || 'Не удалось проголосовать', 'error'); return; }
+    const block = document.getElementById(`poll-${pollId}`);
+    if (!block) return;
+    const options = block.querySelectorAll('.poll-option');
+    (data.results.options || []).forEach((opt, index) => {
+      const el = options[index];
+      if (!el) return;
+      el.classList.toggle('voted', !!opt.voted);
+      const fill = el.querySelector('.poll-fill');
+      const pct = el.querySelector('.poll-pct');
+      if (fill) fill.style.width = opt.percent + '%';
+      if (pct) pct.textContent = opt.percent + '%';
+    });
+    const total = block.querySelector('.poll-total');
+    if (total) total.textContent = `${data.results.total} голосов`;
+  } catch (e) { console.error(e); }
+}
+
+function repostPost(postId) {
+  const quote = prompt('Добавить комментарий к репосту? (можно оставить пустым)', '');
+  if (quote === null) return;
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = `/post/${postId}/repost`;
+  const csrf = document.createElement('input');
+  csrf.type = 'hidden'; csrf.name = 'csrf_token';
+  csrf.value = document.querySelector('meta[name="csrf-token"]').content;
+  const field = document.createElement('input');
+  field.type = 'hidden'; field.name = 'content'; field.value = quote;
+  form.appendChild(csrf); form.appendChild(field);
+  document.body.appendChild(form);
+  form.submit();
+}
+
+async function toggleBookmarkFeed(postId, btn) {
+  try {
+    const res = await fetch(`/post/${postId}/bookmark`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content }
+    });
+    const data = await res.json();
+    const svg = btn.querySelector('svg');
+    if (svg) svg.setAttribute('fill', data.bookmarked ? 'currentColor' : 'none');
+  } catch (e) { console.error(e); }
+}
+
+async function notInterestedPost(postId, btn) {
+  try {
+    const res = await fetch(`/post/${postId}/not-interested`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content }
+    });
+    const data = await res.json();
+    if (!data.success) return;
+    const card = document.getElementById(`post-${postId}`);
+    if (card) {
+      card.style.transition = 'opacity .2s';
+      card.style.opacity = '0';
+      setTimeout(() => card.remove(), 200);
+    }
+    if (typeof toast === 'function') {
+      toast('Поняли — покажем меньше похожего', 'success');
+    }
+  } catch (e) { console.error(e); }
+}
 </script>
 {% endblock %}
+

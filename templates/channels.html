@@ -32,7 +32,7 @@
         </div>
         <div class="channel-card-body">
           <div class="channel-title-row">
-            <a href="{{ url_for('channel_detail', channel_id=ch.id) }}" class="channel-name">{{ ch.name }}</a>
+            <a href="{{ url_for('channel_detail', slug=ch.slug) }}" class="channel-name">{{ ch.name }}</a>
             {% if ch.is_verified %}<span class="verified-badge">✓</span>{% endif %}
           </div>
           {% if ch.description %}<p class="channel-desc">{{ ch.description[:90] }}{% if ch.description|length>90 %}…{% endif %}</p>{% endif %}
@@ -64,9 +64,9 @@
           {% else %}<div class="ch-avatar avatar avatar-md avatar-placeholder" style="font-size:1.1rem;border-radius:50%">{{ ch.name[0].upper() }}</div>{% endif %}
         </div>
         <div class="channel-card-body">
-          <div class="channel-title-row"><a href="{{ url_for('channel_detail', channel_id=ch.id) }}" class="channel-name">{{ ch.name }}</a>{% if ch.is_verified %}<span class="verified-badge">✓</span>{% endif %}</div>
+          <div class="channel-title-row"><a href="{{ url_for('channel_detail', slug=ch.slug) }}" class="channel-name">{{ ch.name }}</a>{% if ch.is_verified %}<span class="verified-badge">✓</span>{% endif %}</div>
           <div class="channel-stats"><span>{{ ch.subscribers.count() }} подписчиков</span></div>
-          <a href="{{ url_for('channel_detail', channel_id=ch.id) }}" class="btn btn-primary btn-sm">Перейти в канал</a>
+          <a href="{{ url_for('channel_detail', slug=ch.slug) }}" class="btn btn-primary btn-sm">Перейти в канал</a>
         </div>
       </div>
       {% endfor %}

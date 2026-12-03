@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Журнал аудита — Kildear{% endblock %}
+{% block content %}
+<div style="max-width:1000px;margin:0 auto;padding:28px 16px;">
+    <h1 style="font-size:24px;margin:0 0 18px;"><i class="fa-solid fa-clipboard-list"></i> Журнал действий</h1>
+
+    <form method="get" style="margin-bottom:16px;display:flex;gap:10px;flex-wrap:wrap;">
+        <select name="action" style="padding:9px;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);color:var(--text);">
+            <option value="">Все действия</option>
+            {% for a in actions %}
+            <option value="{{ a }}" {% if a == current_action %}selected{% endif %}>{{ a }}</option>
+            {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-outline btn-sm">Фильтр</button>
+    </form>
+
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;overflow:hidden;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead>
+            <tr style="text-align:left;color:var(--text-muted);background:rgba(255,255,255,.03);">
+                <th style="padding:10px;">Время</th>
+                <th style="padding:10px;">Кто</th>
+                <th style="padding:10px;">Действие</th>
+                <th style="padding:10px;">Объект</th>
+                <th style="padding:10px;">Детали</th>
+                <th style="padding:10px;">IP</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for row in logs.items %}
+            <tr style="border-top:1px solid var(--border);">
+                <td style="padding:9px 10px;white-space:nowrap;">{{ row.created_at.strftime('%d.%m %H:%M:%S') }}</td>
+                <td style="padding:9px 10px;">{{ row.actor.username if row.actor else '—' }}</td>
+                <td style="padding:9px 10px;"><code>{{ row.action }}</code></td>
+                <td style="padding:9px 10px;">{{ row.target_type }}{% if row.target_id %}#{{ row.target_id }}{% endif %}</td>
+                <td style="padding:9px 10px;color:var(--text-muted);">{{ row.details }}</td>
+                <td style="padding:9px 10px;color:var(--text-muted);">{{ row.ip_address }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6" style="padding:24px;text-align:center;color:var(--text-muted);">Записей нет</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    {% if logs.pages > 1 %}
+    <div style="display:flex;gap:8px;justify-content:center;margin-top:16px;">
+        {% if logs.has_prev %}<a class="btn btn-outline btn-sm" href="?page={{ logs.prev_num }}&action={{ current_action }}">←</a>{% endif %}
+        <span style="padding:8px;">{{ logs.page }} / {{ logs.pages }}</span>
+        {% if logs.has_next %}<a class="btn btn-outline btn-sm" href="?page={{ logs.next_num }}&action={{ current_action }}">→</a>{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

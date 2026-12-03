@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Роли — Kildear{% endblock %}
+{% block content %}
+<div style="max-width:900px;margin:0 auto;padding:28px 16px;">
+    <h1 style="font-size:24px;margin:0 0 6px;"><i class="fa-solid fa-user-shield"></i> Роли и доступ</h1>
+    <p style="color:var(--text-muted);margin:0 0 20px;">
+        Разработчик — полный доступ. Администратор — управление сайтом. Куратор — контент и верификация.
+        Модератор — жалобы и премодерация.
+    </p>
+
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:16px;padding:22px;margin-bottom:22px;">
+        <h2 style="font-size:17px;margin:0 0 14px;">Назначить роль</h2>
+        <form method="post" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div style="flex:1;min-width:200px;">
+                <label style="display:block;font-size:13px;color:var(--text-muted);margin-bottom:6px;">Пользователь</label>
+                <input type="text" name="username" required placeholder="username"
+                       style="width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);color:var(--text);">
+            </div>
+            <div>
+                <label style="display:block;font-size:13px;color:var(--text-muted);margin-bottom:6px;">Роль</label>
+                <select name="role" style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);color:var(--text);">
+                    {% for role in roles %}
+                    <option value="{{ role }}">{{ role }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <button type="submit" class="btn btn-primary">Применить</button>
+        </form>
+    </div>
+
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:16px;padding:22px;">
+        <h2 style="font-size:17px;margin:0 0 14px;">Персонал</h2>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+            {% for user in staff %}
+            <div style="display:flex;align-items:center;gap:12px;padding:10px;border:1px solid var(--border);border-radius:10px;">
+                <img src="{{ user.avatar_url }}" style="width:40px;height:40px;border-radius:50%;object-fit:cover;" alt="">
+                <div style="flex:1;">
+                    <div style="font-weight:600;">{{ user.display_name or user.username }}</div>
+                    <div style="font-size:12.5px;color:var(--text-muted);">@{{ user.username }}</div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    {% if user.is_developer %}<span class="sec-badge">developer</span>{% endif %}
+                    {% if user.is_admin and not user.is_developer %}<span class="sec-badge">admin</span>{% endif %}
+                    {% if user.is_curator %}<span class="sec-badge">curator</span>{% endif %}
+                    {% if user.is_moderator and not user.is_curator %}<span class="sec-badge">moderator</span>{% endif %}
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endblock %}

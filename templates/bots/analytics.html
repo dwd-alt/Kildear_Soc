@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}Аналитика @{{ bot.username }} — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-chart-line"></i> Аналитика бота</div>
+      <h1>@{{ bot.username }}</h1>
+      <p>Команды и активность за последние 30 дней. Данные обновляются в реальном времени.</p>
+    </div>
+    <div class="pro-row">
+      <a class="pro-btn" href="{{ url_for('bot_manage', bot_id=bot.id) }}">
+        <i class="fa-solid fa-gear"></i> Настройки
+      </a>
+      <a class="pro-btn pro-btn-primary" href="{{ url_for('chat', username=bot.username) }}">
+        <i class="fa-solid fa-comment"></i> Открыть чат
+      </a>
+    </div>
+  </div>
+
+  <div class="pro-grid pro-grid-3" style="margin-bottom:18px">
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-terminal"></i></span>
+      <span class="num">{{ total }}</span>
+      <span class="lbl">Вызовов команд</span>
+    </div>
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-users"></i></span>
+      <span class="num">{{ users }}</span>
+      <span class="lbl">Уникальных пользователей</span>
+    </div>
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-list-check"></i></span>
+      <span class="num">{{ commands|length }}</span>
+      <span class="lbl">Настроено команд</span>
+    </div>
+  </div>
+
+  <div class="pro-grid pro-grid-2">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-ranking-star" style="color:var(--primary)"></i> Популярные команды</h3>
+      {% if rows %}
+      <table class="pro-table" style="margin-top:12px;min-width:0">
+        <tbody>
+        {% for command, count in rows %}
+          <tr>
+            <td class="mono">/{{ command }}</td>
+            <td style="width:55%">
+              <div style="height:7px;background:rgba(255,255,255,.07);border-radius:99px;overflow:hidden">
+                <div style="height:100%;width:{{ ((count / rows[0][1]) * 100)|round }}%;background:linear-gradient(90deg,var(--primary),var(--accent))"></div>
+              </div>
+            </td>
+            <td style="text-align:right;font-weight:700">{{ count }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="pro-empty"><i class="fa-solid fa-chart-simple"></i>Пока нет вызовов команд.</div>
+      {% endif %}
+    </div>
+
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-list" style="color:var(--accent)"></i> Команды бота</h3>
+      {% for command in commands %}
+      <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+        <div class="mono" style="font-weight:600">/{{ command.command }}</div>
+        <div class="pro-sub">{{ command.description or 'без описания' }}</div>
+      </div>
+      {% else %}
+      <div class="pro-empty"><i class="fa-solid fa-terminal"></i>Команды не настроены.</div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

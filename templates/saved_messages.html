@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Избранное — Kildear{% endblock %}
+
+{% block content %}
+<div style="max-width:780px;margin:0 auto;padding:24px 16px 60px;">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;">
+    <div>
+      <h1 style="font-size:26px;font-weight:800;margin:0 0 4px;">
+        <i class="fa-solid fa-star" style="color:#ffd166"></i> Избранное
+      </h1>
+      <p style="color:var(--text-muted);font-size:13px;margin:0;">
+        Сообщения, которые вы сохранили. Они не видны собеседнику.
+      </p>
+    </div>
+    <a href="{{ url_for('chat_list') }}" class="btn btn-outline btn-sm">
+      <i class="fa-solid fa-message"></i> К чатам
+    </a>
+  </div>
+
+  {% for item in messages %}
+  <article class="card" style="padding:15px;margin-bottom:11px;">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:9px;">
+      <img src="{{ item.other.avatar_url }}" class="avatar avatar-sm" alt="{{ item.other.username }}"
+           style="width:34px;height:34px;border-radius:50%;object-fit:cover;">
+      <div style="min-width:0;flex:1;">
+        <a href="{{ url_for('profile', username=item.other.username) }}"
+           style="color:var(--text);font-weight:600;font-size:13px;text-decoration:none;">
+          {{ item.other.display_name or item.other.username }}
+        </a>
+        <div style="color:var(--text-dim);font-size:11px;">
+          @{{ item.other.username }} · {{ item.created_at.strftime('%d.%m.%Y %H:%M') }}
+          {% if item.is_own %}· вы{% endif %}
+        </div>
+      </div>
+      <a href="{{ url_for('chat', username=item.other.username) }}"
+         class="btn btn-outline btn-sm" style="font-size:11px;">Открыть чат</a>
+    </div>
+
+    {% if item.content %}
+    <div style="color:var(--text);font-size:13.5px;line-height:1.6;white-space:pre-wrap;">{{ item.content }}</div>
+    {% endif %}
+
+    {% if item.media_url %}
+    <img src="{{ item.media_url }}" alt="Вложение"
+         style="max-width:100%;max-height:280px;border-radius:10px;margin-top:8px;object-fit:cover;">
+    {% endif %}
+
+    {% if item.location_name %}
+    <div style="margin-top:9px;display:inline-flex;align-items:center;gap:6px;padding:5px 9px;
+                border-radius:8px;background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.2);
+                color:#4ade80;font-size:12px;">
+      <i class="fa-solid fa-location-dot"></i> {{ item.location_name }}
+    </div>
+    {% endif %}
+  </article>
+  {% else %}
+  <div class="card" style="text-align:center;padding:50px 20px;">
+    <div style="font-size:42px;margin-bottom:8px;">⭐</div>
+    <h3 style="margin:0 0 6px;">В избранном пусто</h3>
+    <p style="color:var(--text-muted);font-size:13px;margin:0;">
+      Нажмите звёздочку на сообщении в чате — оно появится здесь.
+    </p>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

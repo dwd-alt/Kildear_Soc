@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Бот @{{ bot.username }} — Kildear{% endblock %}
+{% block content %}
+<style>
+.bm-wrap{max-width:820px;margin:0 auto;padding:26px 16px}
+.bm-head{display:flex;gap:14px;align-items:center;margin-bottom:20px}
+.bm-head img{width:64px;height:64px;border-radius:50%;object-fit:cover}
+.bm-card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px;margin-bottom:16px}
+.bm-card h2{margin:0 0 12px;font-size:17px}
+.bm-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.bm-field{flex:1;min-width:220px}
+.bm-field label{display:block;font-size:13px;color:var(--text-muted);margin-bottom:6px}
+.bm-field input,.bm-field textarea{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--input-bg);color:var(--text);font-size:14px}
+.bm-field textarea{min-height:70px;resize:vertical}
+.bm-doc{background:rgba(0,0,0,.2);border-radius:10px;padding:12px;font-family:monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-all}
+.bm-chip{display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:999px;background:rgba(108,99,255,.15);color:var(--primary);margin:0 4px 4px 0}
+</style>
+
+<div class="bm-wrap">
+    <div class="bm-head">
+        <img src="{{ bot.avatar_url }}" alt="{{ bot.username }}">
+        <div style="flex:1;">
+            <div style="font-size:22px;font-weight:700;">{{ bot.display_name or bot.username }}</div>
+            <a href="{{ url_for('profile', username=bot.username) }}" style="color:var(--text-muted);font-size:13px;">@{{ bot.username }}</a>
+        </div>
+        <a class="btn btn-outline btn-sm" href="{{ url_for('pro_bot_analytics', bot_id=bot.id) }}">Аналитика</a>
+        <a class="btn btn-primary btn-sm" href="{{ url_for('chat', username=bot.username) }}">Открыть чат</a>
+    </div>
+
+    <div class="bm-card">
+        <h2>Профиль бота</h2>
+        <form method="post" action="{{ url_for('bot_edit', bot_id=bot.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="bm-row">
+                <div class="bm-field">
+                    <label>Имя</label>
+                    <input type="text" name="name" value="{{ bot.display_name }}" maxlength="60" required>
+                </div>
+                <div class="bm-field">
+                    <label>Аватар (1–10)</label>
+                    <select name="preset_avatar" style="width:100%;padding:10px;border-radius:9px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);">
+                        {% for n in range(1, 11) %}
+                        <option value="{{ n }}" {% if bot.preset_avatar == n %}selected{% endif %}>Аватар {{ n }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+            <div class="bm-row">
+                <div class="bm-field">
+                    <label>Описание</label>
+                    <textarea name="description" maxlength="500">{{ bot.bio }}</textarea>
+                </div>
+            </div>
+            <div class="bm-row">
+                <div class="bm-field">
+                    <label>Приветствие (отправляется на первое сообщение)</label>
+                    <textarea name="welcome" maxlength="1000">{{ bot.bot_welcome }}</textarea>
+                </div>
+            </div>
+            <div class="bm-row">
+                <div class="bm-field">
+                    <label>Webhook URL</label>
+                    <input type="text" name="webhook_url" value="{{ bot.bot_webhook_url }}" placeholder="https://myserver.ru/webhook">
+                </div>
+                <div class="bm-field">
+                    <label>Секрет вебхука (HMAC-SHA256)</label>
+                    <input type="text" name="webhook_secret" value="{{ bot.bot_webhook_secret }}" placeholder="секрет">
+                </div>
+            </div>
+            <div class="bm-row">
+                <div class="bm-field">
+                    <label>Команды (JSON: [{"command":"start","description":"Начать"}])</label>
+                    <textarea name="commands">{{ commands|tojson }}</textarea>
+                </div>
+            </div>
+            <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px;">
+                <input type="checkbox" name="enabled" value="1" {% if bot.bot_enabled %}checked{% endif %}>
+                Бот включён
+            </label>
+            <button type="submit" class="btn btn-primary">Сохранить</button>
+        </form>
+    </div>
+
+    <div class="bm-card">
+        <h2>Токен и API</h2>
+        <p style="color:var(--text-muted);font-size:13.5px;margin:0 0 10px;">
+            Токен даёт доступ к API от имени бота. Хранится только в виде хэша — показывается один раз.
+        </p>
+        <button type="button" class="btn btn-outline" onclick="rotateToken()">Сгенерировать новый токен</button>
+        <div id="tokenResult" style="margin-top:10px;"></div>
+        <div class="bm-doc" style="margin-top:12px;">POST /api/bot/sendMessage
+Authorization: Bearer &lt;token&gt;
+Content-Type: application/json
+
+{"chat_id": 123, "text": "Привет!"}
+
+GET  /api/bot/me
+GET  /api/bot/getUpdates
+POST /api/bot/setWebhook   {"url": "https://…", "secret": "…"}
+POST /api/bot/setCommands  {"commands": [{"command":"start","description":"Начать"}]}</div>
+    </div>
+
+    <div class="bm-card">
+        <h2>Последние события</h2>
+        {% if updates %}
+        {% for row in updates %}
+        <div style="padding:8px 0;border-top:1px solid var(--border);font-size:13px;">
+            <span style="color:var(--text-muted);">{{ row.created_at.strftime('%d.%m %H:%M') }}</span>
+            {{ 'доставлено' if row.is_delivered else 'в очереди' }}
+            <div style="font-family:monospace;font-size:12px;color:var(--text-muted);word-break:break-all;">{{ row.payload[:240] }}</div>
+        </div>
+        {% endfor %}
+        {% else %}
+        <p style="color:var(--text-muted);margin:0;">Событий пока нет — напишите боту в чат.</p>
+        {% endif %}
+    </div>
+
+    <div class="bm-card" style="border-color:rgba(239,68,68,.4)">
+        <h2 style="color:#ef4444;">Удалить бота</h2>
+        <form method="post" action="{{ url_for('bot_delete', bot_id=bot.id) }}"
+              onsubmit="return confirm('Удалить бота и всю переписку с ним?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-outline" style="color:#ef4444;">Удалить навсегда</button>
+        </form>
+    </div>
+</div>
+
+<script>
+async function rotateToken() {
+    if (!confirm('Старый токен перестанет работать. Продолжить?')) return;
+    const res = await fetch('{{ url_for("bot_rotate_token", bot_id=bot.id) }}', {
+        method: 'POST',
+        headers: { 'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content }
+    });
+    const data = await res.json();
+    const box = document.getElementById('tokenResult');
+    if (data.token) {
+        box.innerHTML = '<div class="bm-doc">' + data.token + '</div><div style="font-size:12px;color:#f59e0b;margin-top:6px;">Сохраните токен — больше он не покажется.</div>';
+    } else {
+        box.textContent = 'Ошибка: ' + (data.error || 'не удалось');
+    }
+}
+</script>
+{% endblock %}

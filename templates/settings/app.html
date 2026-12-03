@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+
+{% block title %}Приложение — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page" style="max-width:860px">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-mobile-screen"></i> Приложение</div>
+      <h1>Kildear на телефоне и ПК</h1>
+      <p>Установите Kildear как приложение: отдельная иконка, полноэкранный режим
+        и офлайн-оболочка. Работает на Android, iPhone, Windows, macOS и Linux.</p>
+    </div>
+    <a class="pro-btn" href="{{ url_for('settings_account') }}">
+      <i class="fa-solid fa-user"></i> Аккаунт
+    </a>
+  </div>
+
+  <div class="pro-grid pro-grid-3" style="margin-bottom:16px">
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-mobile-screen-button"></i></span>
+      <span class="num" id="pwaMode" style="font-size:18px">браузер</span>
+      <span class="lbl">Режим запуска</span>
+    </div>
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-wifi"></i></span>
+      <span class="num" id="pwaSw" style="font-size:18px">—</span>
+      <span class="lbl">Service Worker</span>
+    </div>
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-database"></i></span>
+      <span class="num" id="pwaCache" style="font-size:18px">—</span>
+      <span class="lbl">Офлайн-кэш</span>
+    </div>
+  </div>
+
+  <div class="pro-card" style="margin-bottom:16px">
+    <h3><i class="fa-solid fa-download" style="color:var(--primary)"></i> Установка</h3>
+    <p class="pro-sub" id="pwaHint">
+      Нажмите «Установить» — браузер добавит Kildear на главный экран.
+      На iPhone установка выполняется через Safari: «Поделиться» → «На экран „Домой“».
+    </p>
+    <div class="pro-row" style="margin-top:14px;gap:8px;flex-wrap:wrap">
+      <button class="pro-btn pro-btn-primary" id="pwaInstallPage">
+        <i class="fa-solid fa-download"></i> Установить приложение
+      </button>
+      <button class="pro-btn" id="pwaClearCache">
+        <i class="fa-solid fa-broom"></i> Очистить офлайн-кэш
+      </button>
+      <button class="pro-btn" onclick="location.reload()">
+        <i class="fa-solid fa-rotate"></i> Обновить
+      </button>
+    </div>
+    <div class="pro-card" id="iosSteps" style="display:none;margin-top:14px;background:rgba(255,255,255,.02)">
+      <div class="pro-sub" style="line-height:1.8">
+        <strong>iPhone / iPad:</strong><br>
+        1. Откройте сайт в <strong>Safari</strong>.<br>
+        2. Нажмите кнопку «Поделиться» <i class="fa-solid fa-arrow-up-from-bracket"></i>.<br>
+        3. Выберите «На экран „Домой“» и подтвердите.<br>
+        <span style="color:var(--warning)">Важно: установка и офлайн-режим требуют HTTPS.</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="pro-grid pro-grid-2">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-circle-info" style="color:var(--accent)"></i> Что даёт установка</h3>
+      <ul class="pro-sub" style="line-height:1.8;padding-left:18px;margin:10px 0 0">
+        <li>Отдельная иконка на рабочем столе или главном экране.</li>
+        <li>Полноэкранный режим без адресной строки.</li>
+        <li>Офлайн-заглушка, если пропал интернет.</li>
+        <li>Быстрый доступ к чатам и настройкам через ярлыки.</li>
+      </ul>
+    </div>
+
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-shield-halved" style="color:var(--success)"></i> Требования</h3>
+      <ul class="pro-sub" style="line-height:1.8;padding-left:18px;margin:10px 0 0">
+        <li><strong>HTTPS</strong> или <code>localhost</code> — иначе браузер не включит
+          service worker и установку.</li>
+        <li>Android: Chrome, Edge, Samsung Internet.</li>
+        <li>iPhone: Safari 16+.</li>
+        <li>ПК: Chrome/Edge — кнопка установки в адресной строке.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p class="pro-hint" style="margin-top:16px">
+    Нативные сборки: APK для Android и EXE для Windows лежат в папке
+    <span class="pro-mono">apps/</span> проекта. Инструкции — в
+    <span class="pro-mono">apps/README.md</span>.
+  </p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  function setText(id, value) { var el = document.getElementById(id); if (el) el.textContent = value; }
+
+  function refresh() {
+    var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+      || window.navigator.standalone === true;
+    setText('pwaMode', standalone ? 'приложение' : 'браузер');
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistration().then(function (reg) {
+        setText('pwaSw', reg && reg.active ? 'активен' : 'не готов');
+      }).catch(function () { setText('pwaSw', 'ошибка'); });
+    } else {
+      setText('pwaSw', 'не поддерживается');
+    }
+    if (window.caches && caches.keys) {
+      caches.keys().then(function (keys) { setText('pwaCache', keys.length ? keys.length + ' шт.' : 'пусто'); })
+        .catch(function () { setText('pwaCache', '—'); });
+    }
+    var isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) && !standalone;
+    var steps = document.getElementById('iosSteps');
+    if (steps) steps.style.display = isIOS ? 'block' : 'none';
+    if (isIOS) setText('pwaHint', 'На iPhone установка выполняется через Safari — инструкция ниже.');
+  }
+
+  document.getElementById('pwaInstallPage').addEventListener('click', async function () {
+    if (window.KDPWA && KDPWA.install) {
+      var ok = await KDPWA.install();
+      if (!ok) {
+        var isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+        if (isIOS) {
+          document.getElementById('iosSteps').style.display = 'block';
+        } else if (window.KD_PRO) {
+          KD_PRO.toast('Браузер не предложил установку. Откройте меню браузера → «Установить приложение».', 'info');
+        }
+      }
+    }
+  });
+
+  document.getElementById('pwaClearCache').addEventListener('click', async function () {
+    if (window.KDPWA && KDPWA.clearCache) {
+      await KDPWA.clearCache();
+      if (window.KD_PRO) KD_PRO.toast('Офлайн-кэш очищен', 'success');
+      setTimeout(function () { location.reload(); }, 600);
+    }
+  });
+
+  refresh();
+  window.addEventListener('appinstalled', refresh);
+})();
+</script>
+{% endblock %}

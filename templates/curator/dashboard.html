@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Куратор — Kildear{% endblock %}
+{% block content %}
+<div style="max-width:1000px;margin:0 auto;padding:28px 16px;">
+    <h1 style="font-size:24px;margin:0 0 6px;"><i class="fa-solid fa-clipboard-check"></i> Панель куратора</h1>
+    <p style="color:var(--text-muted);margin:0 0 22px;">Контент, верификация и жалобы</p>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:24px;">
+        {% for label, value, link in [
+            ('Посты на проверке', stats.pending_posts, url_for('moderator_pending_posts')),
+            ('Жалобы', stats.pending_reports, url_for('moderator_reports')),
+            ('Верификация', stats.pending_verification, url_for('admin_verification_requests')),
+            ('Группы', stats.groups, url_for('groups')),
+            ('Каналы', stats.channels, url_for('channels')),
+        ] %}
+        <a href="{{ link }}" style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;text-decoration:none;color:var(--text);">
+            <div style="font-size:26px;font-weight:800;">{{ value }}</div>
+            <div style="font-size:12.5px;color:var(--text-muted);">{{ label }}</div>
+        </a>
+        {% endfor %}
+    </div>
+
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:18px;">
+        <h2 style="font-size:17px;margin:0 0 12px;">Очередь постов</h2>
+        {% for post in posts %}
+        <div style="display:flex;gap:10px;padding:10px 0;border-top:1px solid var(--border);">
+            <img src="{{ post.user.avatar_url }}" style="width:36px;height:36px;border-radius:50%;" alt="">
+            <div style="flex:1;min-width:0;">
+                <div style="font-size:13px;color:var(--text-muted);">@{{ post.user.username }} · {{ post.created_at|timeago }}</div>
+                <div style="margin-top:2px;">{{ post.content[:160] }}</div>
+            </div>
+            <a class="btn btn-outline btn-sm" href="{{ url_for('moderator_pending_posts') }}">Проверить</a>
+        </div>
+        {% else %}
+        <p style="color:var(--text-muted);margin:0;">Очередь пуста.</p>
+        {% endfor %}
+    </div>
+
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;">
+        <h2 style="font-size:17px;margin:0 0 12px;">Свежие жалобы</h2>
+        {% for report in reports %}
+        <div style="padding:9px 0;border-top:1px solid var(--border);font-size:13.5px;">
+            <a href="{{ url_for('moderator_report_detail', report_id=report.id) }}" style="color:var(--text);">
+                #{{ report.id }} · {{ report.reason }} · {{ report.created_at|timeago }}
+            </a>
+        </div>
+        {% else %}
+        <p style="color:var(--text-muted);margin:0;">Жалоб нет.</p>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}

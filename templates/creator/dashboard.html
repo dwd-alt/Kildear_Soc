@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+
+{% block title %}Создатель — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-crown" style="color:#ffd166"></i> Аккаунт Создателя</div>
+      <h1>Полный контроль платформы</h1>
+      <p>Управление ключами шифрования, ролями, защитой аккаунтов и юридическим соответствием.
+         Каждое действие с ключами фиксируется в неизменяемом журнале.</p>
+    </div>
+    <div class="pro-row">
+      <span class="pro-badge pro-badge-creator" style="font-size:13px;padding:6px 12px">
+        <i class="fa-solid fa-crown"></i> {{ current_user.username }}
+      </span>
+    </div>
+  </div>
+
+  <div class="pro-grid pro-grid-4" style="margin-bottom:18px">
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-key"></i></span>
+      <span class="num">{{ info.vault_total }}</span>
+      <span class="lbl">Ключей в хранилище</span>
+    </div>
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-shield"></i></span>
+      <span class="num">{{ info.vault_escrowed }}</span>
+      <span class="lbl">С escrow-согласием</span>
+    </div>
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-shield-halved"></i></span>
+      <span class="num">{{ info.protected }}</span>
+      <span class="lbl">Под особой защитой</span>
+    </div>
+    <div class="pro-card pro-stat">
+      <span class="ico"><i class="fa-solid fa-triangle-exclamation"></i></span>
+      <span class="num" style="font-size:20px">{{ info.threat }}</span>
+      <span class="lbl">Уровень угрозы</span>
+    </div>
+  </div>
+
+  <div class="pro-grid pro-grid-2" style="margin-bottom:18px">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-fingerprint" style="color:var(--accent)"></i> Ключи платформы</h3>
+      <dl class="pro-kv" style="margin-top:14px">
+        <dt>Мастер-ключ</dt><dd class="pro-mono">{{ info.master_fingerprint }}</dd>
+        <dt>Escrow-ключ</dt><dd class="pro-mono">{{ info.escrow_fingerprint }}</dd>
+        <dt>Среда</dt><dd>Python {{ info.python }} · {{ info.platform }}</dd>
+        <dt>База</dt><dd>{{ info.database }} · {{ (info.db_bytes / 1048576)|round(1) }} МБ</dd>
+        <dt>Правила</dt><dd class="pro-mono">{{ info.compliance }}</dd>
+      </dl>
+      <div class="pro-row" style="margin-top:16px;gap:8px">
+        <a class="pro-btn pro-btn-primary" href="{{ url_for('pro_control_vault') }}">
+          <i class="fa-solid fa-key"></i> Хранилище ключей
+        </a>
+        <a class="pro-btn" href="{{ url_for('pro_control_dashboard') }}">
+          <i class="fa-solid fa-table-columns"></i> Центр управления
+        </a>
+      </div>
+    </div>
+
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-user-shield" style="color:var(--primary)"></i> Команда</h3>
+      <div class="pro-table-wrap" style="margin-top:12px">
+        <table class="pro-table" style="min-width:0">
+          <tbody>
+          {% for member in staff %}
+            <tr>
+              <td>
+                <div style="font-weight:600">{{ member.username }}</div>
+                <div class="pro-sub">
+                  {% if member.is_creator %}creator{% elif member.is_developer %}developer{% elif member.is_admin %}admin{% endif %}
+                </div>
+              </td>
+              <td style="text-align:right">
+                <a class="pro-btn pro-btn-sm" href="{{ url_for('pro_control_user', user_id=member.id) }}">Открыть</a>
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="pro-grid pro-grid-2">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-key" style="color:var(--danger)"></i> Доступ к ключам</h3>
+      {% if key_logs %}
+      {% for log in key_logs %}
+      <div style="padding:9px 0;border-bottom:1px solid var(--border)">
+        <div class="pro-row" style="justify-content:space-between">
+          <span class="pro-sub">{{ log.actor.username if log.actor else '—' }} → ключ #{{ log.entry_id }}</span>
+          <span class="pro-badge {% if log.success %}pro-badge-warn{% else %}pro-badge-danger{% endif %}">{{ log.action }}</span>
+        </div>
+        <div class="pro-sub">{{ log.reason }} · {{ log.ip }} · {{ log.created_at|pro_dt }}</div>
+      </div>
+      {% endfor %}
+      {% else %}
+      <div class="pro-empty"><i class="fa-solid fa-key"></i>Доступов к ключам не было.</div>
+      {% endif %}
+    </div>
+
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-clipboard-list"></i> Журнал аудита</h3>
+      {% for row in audit_rows %}
+      <div style="padding:7px 0;border-bottom:1px solid var(--border)">
+        <div class="pro-row" style="justify-content:space-between">
+          <span style="font-size:13px">{{ row.action }}</span>
+          <span class="pro-sub">{{ row.created_at|pro_dt }}</span>
+        </div>
+        <div class="pro-sub">{{ row.actor.username if row.actor else 'system' }} · {{ row.details[:80] }}</div>
+      </div>
+      {% else %}
+      <div class="pro-empty"><i class="fa-solid fa-clipboard"></i>Записей нет.</div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

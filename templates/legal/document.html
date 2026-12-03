@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+
+{% block title %}{{ doc.title }} — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-scale-balanced"></i> Правовой центр</div>
+      <h1>{{ doc.title }}</h1>
+      <p>{{ doc.summary }}</p>
+    </div>
+    <a class="pro-btn" href="{{ url_for('pro_legal_index') }}">
+      <i class="fa-solid fa-arrow-left"></i> Все документы
+    </a>
+  </div>
+
+  <div class="legal-doc">
+    <article class="legal-body">
+      <div class="pro-row" style="justify-content:space-between;margin-bottom:8px">
+        <span class="pro-badge pro-badge-info">Версия {{ doc.version }}</span>
+        <span class="pro-sub">Обновлено: {{ legal_updated }}</span>
+      </div>
+      <div class="legal-basis">
+        {% for basis in doc.basis %}<span>{{ basis }}</span>{% endfor %}
+      </div>
+      {% for heading, paragraphs in doc.sections %}
+        <h2>{{ heading }}</h2>
+        {% for paragraph in paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+      {% endfor %}
+      <p style="margin-top:24px;color:var(--text-muted);font-size:12.5px">
+        Документ составлен с учётом международных стандартов в области прав человека и
+        требований DSA/GDPR. Он не заменяет консультацию юриста и не ограничивает права,
+        которые предоставлены вам императивными нормами вашего законодательства.
+      </p>
+    </article>
+
+    <aside class="legal-side">
+      <div class="pro-card">
+        <h3><i class="fa-solid fa-circle-info"></i> Статус</h3>
+        {% if current_user.is_authenticated %}
+          {% if accepted %}
+            <span class="pro-badge pro-badge-ok" style="margin-top:10px"><i class="fa-solid fa-check"></i> Принято</span>
+          {% else %}
+            <p class="pro-sub" style="margin-top:10px">Документ ещё не принят.</p>
+            <form method="post" action="{{ url_for('pro_legal_accept') }}" style="margin-top:10px">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="pro-btn pro-btn-primary pro-btn-sm" type="submit">Принять</button>
+            </form>
+          {% endif %}
+        {% else %}
+          <p class="pro-sub" style="margin-top:10px">Войдите, чтобы принять документ.</p>
+        {% endif %}
+      </div>
+
+      <div class="pro-card">
+        <h3><i class="fa-solid fa-link"></i> Другие документы</h3>
+        <div style="display:grid;gap:6px;margin-top:10px">
+          {% for other in legal_order %}
+            {% if other != slug %}
+            <a href="{{ url_for('pro_legal_doc', slug=other) }}"
+               style="font-size:13px;color:var(--text-muted);text-decoration:none;padding:5px 0">
+              <i class="fa-solid {{ legal_docs[other].icon }}" style="width:16px"></i>
+              {{ legal_docs[other].title }}
+            </a>
+            {% endif %}
+          {% endfor %}
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+{% endblock %}

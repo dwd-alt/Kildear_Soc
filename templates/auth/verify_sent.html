@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block title %}Подтвердите e-mail — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page" style="max-width:720px">
+  <div class="pro-card" style="text-align:center;padding:38px 28px">
+    <div style="font-size:46px;margin-bottom:10px">📬</div>
+    <h1 style="margin:0 0 8px;font-size:26px">Проверьте почту</h1>
+    <p class="pro-sub" style="font-size:15px;line-height:1.65;max-width:520px;margin:0 auto">
+      Мы отправили письмо со ссылкой подтверждения
+      {% if email %}на <strong style="color:var(--text)">{{ email }}</strong>{% else %}на ваш адрес{% endif %}.
+      Откройте его и нажмите «Подтвердить адрес» — после этого вход станет доступен.
+    </p>
+
+    {% if not required %}
+    <div class="pro-card" style="margin-top:22px;border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.06);text-align:left">
+      <div class="pro-row">
+        <i class="fa-solid fa-circle-info" style="color:var(--warning)"></i>
+        <span class="pro-sub">Подтверждение e-mail сейчас отключено администрацией —
+          можно входить без него.</span>
+      </div>
+      <a class="pro-btn pro-btn-primary" style="margin-top:12px" href="{{ url_for('login') }}">Войти</a>
+    </div>
+    {% endif %}
+
+    {% if dev_link %}
+    <div class="pro-card" style="margin-top:22px;border-color:rgba(0,212,255,.4);background:rgba(0,212,255,.06);text-align:left">
+      <div class="pro-eyebrow" style="color:var(--accent)">
+        <i class="fa-solid fa-flask"></i> Режим разработки · SMTP не настроен
+      </div>
+      <p class="pro-sub" style="margin:6px 0 12px">
+        Письмо сохранено в <span class="pro-mono">instance/outbox</span>. Ссылка ниже
+        показывается только вне production — в реальном запуске она уходит на почту.
+      </p>
+      <div class="pro-row" style="gap:8px;flex-wrap:wrap">
+        <a class="pro-btn pro-btn-primary" href="{{ dev_link }}">Подтвердить сейчас</a>
+        <button class="pro-btn" type="button"
+                onclick="navigator.clipboard&&navigator.clipboard.writeText('{{ dev_link }}').then(function(){KD_PRO.toast('Скопировано','success')})">
+          <i class="fa-regular fa-copy"></i> Копировать ссылку
+        </button>
+      </div>
+      <div class="pro-mono" style="margin-top:12px;padding:10px;background:rgba(0,0,0,.25);border-radius:10px;word-break:break-all">
+        {{ dev_link }}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if not smtp_ready and not dev_link %}
+    <div class="pro-card" style="margin-top:20px;border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.06);text-align:left">
+      <div class="pro-row">
+        <i class="fa-solid fa-triangle-exclamation" style="color:var(--warning)"></i>
+        <span class="pro-sub">SMTP не настроен: письмо сохранено в
+          <span class="pro-mono">instance/outbox</span>, но ссылка скрыта, потому что
+          включён production-режим.</span>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="pro-grid pro-grid-2" style="margin-top:18px">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-rotate" style="color:var(--primary)"></i> Письмо не пришло?</h3>
+      <p class="pro-sub">Проверьте «Спам» и правильность адреса. Можно отправить повторно —
+        старые ссылки при этом перестанут работать.</p>
+      <form method="post" action="{{ url_for('pro_verify_resend') }}" style="margin-top:12px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="email" value="{{ email }}">
+        <button class="pro-btn pro-btn-primary" type="submit">
+          <i class="fa-solid fa-paper-plane"></i> Отправить ещё раз
+        </button>
+      </form>
+    </div>
+
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-pen" style="color:var(--accent)"></i> Ошиблись адресом?</h3>
+      <p class="pro-sub">Укажите новый e-mail и пароль от аккаунта — мы отправим письмо туда.</p>
+      <form method="post" action="{{ url_for('pro_verify_resend') }}" style="margin-top:12px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="email" value="{{ email }}">
+        <div class="pro-field">
+          <label>Новый e-mail</label>
+          <input class="pro-input" type="email" name="new_email" required placeholder="you@example.com">
+        </div>
+        <div class="pro-field">
+          <label>Пароль</label>
+          <input class="pro-input" type="password" name="password" required autocomplete="current-password">
+        </div>
+        <button class="pro-btn" type="submit">Изменить и отправить</button>
+      </form>
+    </div>
+  </div>
+
+  <p class="pro-hint" style="text-align:center;margin-top:18px">
+    Уже подтвердили? <a href="{{ url_for('login') }}" style="color:#a99dff">Войти в аккаунт</a>
+  </p>
+</div>
+{% endblock %}

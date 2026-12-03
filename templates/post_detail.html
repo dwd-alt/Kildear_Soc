@@ -23,7 +23,8 @@
           </div>
         </a>
         <div style="display: flex; gap: 8px;">
-          {% if post.author_id == current_user.id %}
+          {% if post.user_id == current_user.id %}
+          <button class="btn btn-ghost btn-sm" onclick="editPostInline({{ post.id }})">Редактировать</button>
           <button class="btn btn-ghost btn-sm danger-btn" onclick="confirmDeletePost({{ post.id }})">Delete</button>
           {% else %}
           <!-- Кнопка "Пожаловаться" для постов -->
@@ -36,6 +37,37 @@
 
       {% if post.content %}
       <div class="post-content-full">{{ post.content }}</div>
+      {% endif %}
+
+      {% if post.repost_of %}
+      <div style="margin:.6rem 0;padding:.6rem .8rem;border:1px solid var(--border);border-radius:.6rem;font-size:.9rem;">
+        <i class="fa-solid fa-retweet"></i> Репост поста
+        <a href="{{ url_for('view_post', post_id=post.repost_of.id) }}">@{{ post.repost_of.author.username }}</a>
+        <div style="margin-top:.4rem;color:var(--text-muted);">{{ post.repost_of.content[:300] }}</div>
+      </div>
+      {% endif %}
+
+      {% if post.poll %}
+      <div class="poll-block" id="poll-{{ post.poll.id }}"
+           style="margin:1rem 0;padding:.9rem;border:1px solid var(--border);border-radius:.8rem;">
+        <div style="font-weight:600;margin-bottom:.6rem;">{{ post.poll.question }}</div>
+        {% set voted_ids = post.poll.voted_option_ids(current_user) %}
+        {% set total = post.poll.total_votes %}
+        {% for opt in post.poll.options.all() %}
+        {% set pct = (opt.votes_count * 100 / total)|round|int if total else 0 %}
+        <button type="button" class="poll-option {% if opt.id in voted_ids %}voted{% endif %}"
+                data-pct="{{ pct }}"
+                onclick="votePoll({{ post.poll.id }}, {{ opt.id }})"
+                style="position:relative;display:flex;justify-content:space-between;width:100%;padding:.55rem .7rem;
+                       margin-bottom:.4rem;border:1px solid var(--border);border-radius:.55rem;background:transparent;
+                       color:var(--text);cursor:pointer;overflow:hidden;font-size:.9rem;">
+          <span style="position:absolute;left:0;top:0;bottom:0;width:{{ pct }}%;background:rgba(108,99,255,.18);"></span>
+          <span style="position:relative;">{{ opt.text }}</span>
+          <span style="position:relative;color:var(--text-muted);">{{ pct }}%</span>
+        </button>
+        {% endfor %}
+        <div style="font-size:.78rem;color:var(--text-muted);">{{ total }} голосов</div>
+      </div>
       {% endif %}
 
       {% if post.media_url %}
@@ -69,6 +101,35 @@
         <button class="action-pill" onclick="sharePost({{ post.id }})">
           <i class="fa-regular fa-share-from-square"></i> Share
         </button>
+        <button class="action-pill" id="bookmarkBtn-{{ post.id }}" onclick="toggleBookmark({{ post.id }})">
+          <i class="fa-regular fa-bookmark"></i> В закладки
+        </button>
+        <button class="action-pill" onclick="repostCurrent({{ post.id }})">
+          <i class="fa-solid fa-retweet"></i> Репост
+        </button>
+        {% if post.user_id == current_user.id %}
+        <form method="post" action="{{ url_for('pin_post', post_id=post.id) }}" style="display:inline;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="action-pill" type="submit">
+            <i class="fa-solid fa-thumbtack"></i>
+            {% if current_user.pinned_post_id == post.id %}Открепить{% else %}Закрепить{% endif %}
+          </button>
+        </form>
+        {% endif %}
+      </div>
+
+      <div style="display:flex;gap:.4rem;flex-wrap:wrap;margin-top:.6rem;" id="reactions-{{ post.id }}">
+        {% for item in reactions %}
+        <button class="reaction-pill {% if item.mine %}mine{% endif %}"
+                style="border:1px solid var(--border);border-radius:999px;padding:.2rem .55rem;background:{% if item.mine %}rgba(108,99,255,.15){% else %}transparent{% endif %};color:var(--text);cursor:pointer;"
+                onclick="reactDetail({{ post.id }}, '{{ item.emoji }}')">
+          {{ item.emoji }} {{ item.count }}
+        </button>
+        {% endfor %}
+        {% for emoji in ['👍','❤️','🔥','😂','😮','😢','🎉','👏','💯','🤔','😡','🥰'] %}
+        <button style="border:none;background:transparent;cursor:pointer;font-size:1rem;"
+                onclick="reactDetail({{ post.id }}, '{{ emoji }}')">{{ emoji }}</button>
+        {% endfor %}
       </div>
     </article>
 
@@ -110,6 +171,18 @@
             {% endif %}
           </div>
           <p class="comment-text">{{ comment.content }}</p>
+          <div style="display:flex;gap:.8rem;margin-top:.35rem;">
+            <button type="button" onclick="likeComment({{ comment.id }}, this)"
+                    style="border:none;background:transparent;cursor:pointer;font-size:.8rem;color:{% if comment_liked(comment, current_user) %}#ef4444{% else %}var(--text-muted){% endif %};">
+              ❤️ <span>{{ comment_likes_count(comment) }}</span>
+            </button>
+            {% if comment.user_id == current_user.id or post.user_id == current_user.id %}
+            <button type="button" onclick="deleteComment({{ comment.id }})"
+                    style="border:none;background:transparent;cursor:pointer;font-size:.8rem;color:var(--text-muted);">
+              Удалить
+            </button>
+            {% endif %}
+          </div>
         </div>
         {% endfor %}
       {% else %}
@@ -205,5 +278,107 @@ document.querySelector('.comment-textarea')?.addEventListener('input', function(
   this.style.height='auto'; this.style.height=this.scrollHeight+'px';
 });
 function autoResizeCmt(el){el.style.height='auto';el.style.height=el.scrollHeight+'px'}
+
+async function toggleBookmark(postId) {
+  try {
+    const res = await fetch(`/post/${postId}/bookmark`, {
+      method: 'POST', headers: { 'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content }
+    });
+    const data = await res.json();
+    const btn = document.getElementById(`bookmarkBtn-${postId}`);
+    if (btn) {
+      btn.innerHTML = data.bookmarked
+        ? '<i class="fa-solid fa-bookmark"></i> Сохранено'
+        : '<i class="fa-regular fa-bookmark"></i> В закладки';
+    }
+  } catch (e) { console.error(e); }
+}
+
+function editPostInline(postId) {
+  const current = document.querySelector('.post-content-full');
+  const text = prompt('Редактировать пост:', current ? current.textContent : '');
+  if (text === null) return;
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = `/post/${postId}/edit`;
+  const csrf = document.createElement('input');
+  csrf.type = 'hidden'; csrf.name = 'csrf_token';
+  csrf.value = document.querySelector('meta[name="csrf-token"]').content;
+  const field = document.createElement('textarea');
+  field.name = 'content'; field.value = text;
+  form.appendChild(csrf); form.appendChild(field);
+  document.body.appendChild(form); form.submit();
+}
+
+async function likeComment(commentId, btn) {
+  try {
+    const res = await fetch(`/comment/${commentId}/like`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content }
+    });
+    const data = await res.json();
+    if (!res.ok) return;
+    btn.style.color = data.liked ? '#ef4444' : 'var(--text-muted)';
+    const span = btn.querySelector('span');
+    if (span) span.textContent = data.count;
+  } catch (e) { console.error(e); }
+}
+
+async function deleteComment(commentId) {
+  if (!confirm('Удалить комментарий?')) return;
+  try {
+    const res = await fetch(`/comment/${commentId}/delete`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content }
+    });
+    if (res.ok) {
+      const el = document.getElementById(`comment-${commentId}`);
+      if (el) el.remove();
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function reactDetail(postId, emoji) {
+  try {
+    await fetch(`/post/${postId}/react`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content
+      },
+      body: JSON.stringify({ emoji: emoji })
+    });
+    location.reload();
+  } catch (e) { console.error(e); }
+}
+
+async function votePoll(pollId, optionId) {
+  try {
+    const res = await fetch(`/poll/${pollId}/vote`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content
+      },
+      body: JSON.stringify({ option_id: optionId })
+    });
+    if (res.ok) location.reload();
+  } catch (e) { console.error(e); }
+}
+
+function repostCurrent(postId) {
+  const quote = prompt('Комментарий к репосту (можно пусто):', '');
+  if (quote === null) return;
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = `/post/${postId}/repost`;
+  const csrf = document.createElement('input');
+  csrf.type = 'hidden'; csrf.name = 'csrf_token';
+  csrf.value = document.querySelector('meta[name="csrf-token"]').content;
+  const field = document.createElement('input');
+  field.type = 'hidden'; field.name = 'content'; field.value = quote;
+  form.appendChild(csrf); form.appendChild(field);
+  document.body.appendChild(form); form.submit();
+}
 </script>
 {% endblock %}

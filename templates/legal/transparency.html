@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+
+{% block title %}Отчёт о прозрачности — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-chart-pie"></i> Прозрачность</div>
+      <h1>Отчёт о прозрачности</h1>
+      <p>Статистика модерации, жалоб и апелляций за последние {{ period_days }} дней.
+        Публикуется в соответствии с DSA ст. 15 и 24.</p>
+    </div>
+    <a class="pro-btn" href="{{ url_for('pro_legal_index') }}"><i class="fa-solid fa-arrow-left"></i> Правовой центр</a>
+  </div>
+
+  <div class="pro-grid pro-grid-4" style="margin-bottom:18px">
+    {% for key, label in [('users','Пользователей'), ('posts','Публикаций'), ('reports_total','Жалоб всего'),
+                          ('reports_pending','В очереди'), ('reports_resolved','Закрыто'),
+                          ('actions_total','Санкций'), ('appeals_total','Апелляций'),
+                          ('appeals_resolved','Рассмотрено апелляций')] %}
+    <div class="pro-card pro-stat">
+      <span class="num">{{ stats.get(key, 0) }}</span>
+      <span class="lbl">{{ label }}</span>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="pro-grid pro-grid-2">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-gavel" style="color:var(--warning)"></i> Санкции по типам</h3>
+      {% if stats.get('by_action') %}
+      <table class="pro-table" style="margin-top:12px;min-width:0">
+        <thead><tr><th>Действие</th><th style="text-align:right">Количество</th></tr></thead>
+        <tbody>
+        {% for action, count in stats.by_action %}
+          <tr><td>{{ action }}</td><td style="text-align:right;font-weight:700">{{ count }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="pro-empty"><i class="fa-solid fa-scale-balanced"></i>Санкций не применялось.</div>
+      {% endif %}
+    </div>
+
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-shield-halved" style="color:var(--success)"></i> Безопасность</h3>
+      <dl class="pro-kv" style="margin-top:14px">
+        <dt>Заблокировано IP</dt><dd>{{ stats.get('blocks', 0) }}</dd>
+        <dt>Уведомлений о нарушениях</dt><dd>{{ stats.get('reports_total', 0) }}</dd>
+        <dt>Срок реакции</dt><dd>до 72 часов</dd>
+        <dt>Срок ответа на апелляцию</dt><dd>до 14 дней</dd>
+      </dl>
+      <p class="pro-hint" style="margin-top:14px">
+        Мы не удаляем контент по политическим мотивам. Каждое ограничение сопровождается
+        мотивированным уведомлением и правом на пересмотр.
+      </p>
+    </div>
+  </div>
+</div>
+{% endblock %}

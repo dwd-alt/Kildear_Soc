@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Ссылка недействительна — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page" style="max-width:480px;margin:36px auto">
+  <div class="pro-card" style="text-align:center">
+    <div style="font-size:42px;margin-bottom:10px">🔗</div>
+    <h1 style="margin:0 0 8px;font-size:24px">
+      {% if status == 'used' %}
+        Ссылка уже использована
+      {% elif status == 'expired' %}
+        Срок действия ссылки истёк
+      {% else %}
+        Ссылка недействительна
+      {% endif %}
+    </h1>
+    <p class="pro-sub" style="line-height:1.7">
+      {% if status == 'used' %}
+        Этот пароль уже был изменён. Если вы не делали этого — срочно
+        запросите новую ссылку и проверьте безопасность аккаунта.
+      {% elif status == 'expired' %}
+        Ссылка живёт 60 минут. Запросите новую — это займёт пару секунд.
+      {% else %}
+        Возможно, ссылка скопирована не полностью или устарела.
+        Запросите новую.
+      {% endif %}
+    </p>
+    <a class="pro-btn pro-btn-primary" style="margin-top:8px;display:inline-flex"
+       href="{{ url_for('pro_forgot_password') }}">Запросить новую ссылку</a>
+    <p class="pro-hint" style="margin-top:14px">
+      <a href="{{ url_for('login') }}">Вернуться ко входу</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

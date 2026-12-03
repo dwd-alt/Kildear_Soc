@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Аккаунт заморожен — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page" style="max-width:760px">
+  <div class="pro-card" style="border-color:rgba(245,158,11,.4);background:radial-gradient(circle at 20% 0%,rgba(245,158,11,.12),transparent 60%),var(--surface)">
+    <div class="pro-row" style="gap:16px;align-items:flex-start">
+      <div style="font-size:42px">🧊</div>
+      <div>
+        <h1 style="margin:0 0 6px;font-size:24px">Аккаунт заморожен</h1>
+        <p class="pro-sub" style="font-size:14px;line-height:1.6">
+          Доступ к публикациям и сообщениям временно приостановлен. Чтение и подача
+          апелляции остаются доступными — это требование DSA ст. 17–20.
+        </p>
+      </div>
+    </div>
+
+    <dl class="pro-kv" style="margin-top:22px">
+      <dt>Причина</dt><dd>{{ current_user.frozen_reason or 'не указана' }}</dd>
+      <dt>Когда</dt><dd>{{ current_user.frozen_at|pro_dt if current_user.frozen_at else '—' }}</dd>
+      {% if action %}
+      <dt>Основание</dt><dd>{{ action.legal_basis or 'Правила сообщества' }}</dd>
+      <dt>Срок</dt><dd>{{ (action.duration_hours ~ ' ч') if action.duration_hours else 'до пересмотра' }}</dd>
+      <dt>Номер решения</dt><dd class="pro-mono">#{{ action.id }}</dd>
+      {% endif %}
+    </dl>
+
+    <div class="pro-row" style="margin-top:22px;gap:10px">
+      <a class="pro-btn pro-btn-primary" href="{{ url_for('pro_appeals_page') }}">
+        <i class="fa-solid fa-gavel"></i> Подать апелляцию
+      </a>
+      <a class="pro-btn" href="{{ url_for('pro_legal_doc', slug='sanctions') }}">
+        <i class="fa-solid fa-scale-balanced"></i> Правила санкций
+      </a>
+      <a class="pro-btn" href="{{ url_for('logout') }}"><i class="fa-solid fa-arrow-right-from-bracket"></i> Выйти</a>
+    </div>
+  </div>
+
+  <div class="pro-card" style="margin-top:16px">
+    <h3><i class="fa-solid fa-clock"></i> Что дальше</h3>
+    <p class="pro-sub" style="margin-top:8px">
+      Апелляция рассматривается в течение 14 дней. Если решение было ошибочным, заморозка
+      снимается, а запись об инциденте удаляется из публичной истории. Вопросы:
+      support@kildear.ru.
+    </p>
+  </div>
+</div>
+{% endblock %}

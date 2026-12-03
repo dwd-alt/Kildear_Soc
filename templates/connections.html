@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Подписчики' if kind == 'followers' else 'Подписки' }} — {{ user.username }}{% endblock %}
+{% block content %}
+<style>
+.conn-wrap{max-width:760px;margin:0 auto;padding:26px 16px}
+.conn-head{display:flex;gap:14px;align-items:center;margin-bottom:18px}
+.conn-head img{width:56px;height:56px;border-radius:50%;object-fit:cover}
+.conn-tabs{display:flex;gap:8px;margin:14px 0 18px}
+.conn-tab{padding:8px 16px;border-radius:999px;background:var(--card);border:1px solid var(--border);color:var(--text);text-decoration:none;font-size:14px}
+.conn-tab.active{background:var(--primary);border-color:var(--primary);color:#fff}
+.conn-search{display:flex;gap:8px;margin-bottom:14px}
+.conn-search input{flex:1;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--text)}
+.conn-list{display:flex;flex-direction:column;gap:8px}
+.conn-item{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--card);border:1px solid var(--border);border-radius:12px}
+.conn-item img{width:44px;height:44px;border-radius:50%;object-fit:cover}
+.conn-info{flex:1;min-width:0}
+.conn-name{font-weight:600;font-size:14.5px;color:var(--text);text-decoration:none}
+.conn-sub{font-size:12.5px;color:var(--text-muted)}
+.conn-empty{padding:50px 20px;text-align:center;color:var(--text-muted);background:var(--card);border:1px dashed var(--border);border-radius:14px}
+</style>
+
+<div class="conn-wrap">
+    <div class="conn-head">
+        <img src="{{ user.avatar_url }}" alt="{{ user.username }}">
+        <div>
+            <div style="font-size:20px;font-weight:700;">{{ user.display_name or user.username }}</div>
+            <a href="{{ url_for('profile', username=user.username) }}" style="color:var(--text-muted);font-size:13px;">@{{ user.username }}</a>
+        </div>
+    </div>
+
+    <div class="conn-tabs">
+        <a class="conn-tab {% if kind == 'followers' %}active{% endif %}"
+           href="{{ url_for('followers_page', username=user.username) }}">
+            Подписчики {% if is_own or user.get_settings().show_followers %}{{ user.follower_count }}{% endif %}
+        </a>
+        <a class="conn-tab {% if kind == 'following' %}active{% endif %}"
+           href="{{ url_for('following_page', username=user.username) }}">
+            Подписки {% if is_own or user.get_settings().show_following %}{{ user.following_count }}{% endif %}
+        </a>
+    </div>
+
+    {% if hidden %}
+    <div class="conn-empty">
+        <i class="fa-solid fa-eye-slash" style="font-size:32px;margin-bottom:10px;display:block;"></i>
+        Пользователь скрыл {{ 'подписчиков' if kind == 'followers' else 'подписки' }}.
+    </div>
+    {% elif private_locked %}
+    <div class="conn-empty">
+        <i class="fa-solid fa-lock" style="font-size:32px;margin-bottom:10px;display:block;"></i>
+        Это закрытый профиль. Подпишитесь, чтобы увидеть список.
+    </div>
+    {% elif is_blocked %}
+    <div class="conn-empty">Пользователь заблокирован.</div>
+    {% else %}
+        {% if people %}
+        <form class="conn-search" method="get">
+            <input type="text" name="q" value="{{ q }}" placeholder="Поиск по имени или @username">
+            <button class="btn btn-outline" type="submit">Найти</button>
+        </form>
+        <div class="conn-list">
+            {% for person in people %}
+            <div class="conn-item">
+                <img src="{{ person.avatar_url }}" alt="{{ person.username }}">
+                <div class="conn-info">
+                    <a class="conn-name" href="{{ url_for('profile', username=person.username) }}">
+                        {{ person.display_name or person.username }}
+                        {% if person.is_verified %}<i class="fa-solid fa-circle-check" style="color:#3b82f6;font-size:12px;"></i>{% endif %}
+                        {% if person.is_bot %}<span style="font-size:10px;background:var(--primary);color:#fff;border-radius:4px;padding:1px 5px;">BOT</span>{% endif %}
+                    </a>
+                    <div class="conn-sub">@{{ person.username }}</div>
+                </div>
+                {% if person.id != current_user.id %}
+                <button class="btn btn-outline btn-sm" onclick="toggleFollowConn('{{ person.username }}', this)">
+                    {% if current_user.is_following(person) %}Отписаться{% else %}Подписаться{% endif %}
+                </button>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="conn-empty">Пока никого нет.</div>
+        {% endif %}
+    {% endif %}
+</div>
+
+<script>
+async function toggleFollowConn(username, btn) {
+    try {
+        const res = await fetch(`/follow/${encodeURIComponent(username)}`, {
+            method: 'POST',
+            headers: { 'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content }
+        });
+        const data = await res.json();
+        if (res.ok) btn.textContent = data.following ? 'Отписаться' : 'Подписаться';
+    } catch (e) { console.error(e); }
+}
+</script>
+{% endblock %}

@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+
+{% block title %}E-mail и подтверждение — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page" style="max-width:820px">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-envelope-circle-check"></i> Аккаунт</div>
+      <h1>E-mail и подтверждение</h1>
+      <p>Адрес нужен для входа, восстановления пароля и уведомлений о безопасности.
+        Подтверждение доказывает, что адрес действительно ваш.</p>
+    </div>
+    <a class="pro-btn" href="{{ url_for('settings_account') }}">
+      <i class="fa-solid fa-user"></i> К аккаунту
+    </a>
+  </div>
+
+  <div class="pro-card" style="margin-bottom:16px">
+    <div class="pro-row" style="justify-content:space-between;flex-wrap:wrap">
+      <div>
+        <div class="pro-sub">Текущий адрес</div>
+        <div style="font-size:18px;font-weight:600;margin-top:4px">{{ current_user.email }}</div>
+      </div>
+      {% if verified %}
+      <span class="pro-badge pro-badge-ok" style="font-size:12px;padding:6px 12px">
+        <i class="fa-solid fa-circle-check"></i> подтверждён
+      </span>
+      {% else %}
+      <span class="pro-badge pro-badge-warn" style="font-size:12px;padding:6px 12px">
+        <i class="fa-solid fa-clock"></i> не подтверждён
+      </span>
+      {% endif %}
+    </div>
+
+    <dl class="pro-kv" style="margin-top:18px">
+      <dt>Подтверждён</dt>
+      <dd>{{ current_user.email_verified_at|pro_dt if current_user.email_verified_at else '—' }}</dd>
+      <dt>Проверка включена</dt><dd>{{ 'да' if required else 'нет (администратор отключил)' }}</dd>
+      <dt>SMTP</dt>
+      <dd>
+        {% if mail_stats.smtp_configured %}
+          <span class="pro-badge pro-badge-ok">настроен</span>
+        {% else %}
+          <span class="pro-badge pro-badge-warn">не настроен — письма в instance/outbox</span>
+        {% endif %}
+      </dd>
+      {% if pending %}
+      <dt>Письмо отправлено</dt>
+      <dd>{{ pending.created_at|pro_dt }} · действует до {{ pending.expires_at|pro_dt }}</dd>
+      {% endif %}
+    </dl>
+
+    {% if not verified and required %}
+    <form method="post" action="{{ url_for('pro_verify_resend') }}" style="margin-top:14px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="email" value="{{ current_user.email }}">
+      <button class="pro-btn pro-btn-primary" type="submit">
+        <i class="fa-solid fa-paper-plane"></i> Отправить письмо повторно
+      </button>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="pro-card" style="margin-bottom:16px">
+    <h3><i class="fa-solid fa-pen-to-square" style="color:var(--primary)"></i> Изменить адрес</h3>
+    <p class="pro-sub">После смены адрес нужно подтвердить заново. Пароль обязателен —
+      это защита от угона сессии.</p>
+    <form method="post" action="{{ url_for('pro_settings_email') }}" style="margin-top:14px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="pro-field">
+        <label>Новый e-mail</label>
+        <input class="pro-input" type="email" name="new_email" required placeholder="new@example.com">
+      </div>
+      <div class="pro-field">
+        <label>Текущий пароль</label>
+        <input class="pro-input" type="password" name="password" required autocomplete="current-password">
+      </div>
+      <button class="pro-btn pro-btn-primary" type="submit">
+        <i class="fa-solid fa-check"></i> Изменить и подтвердить
+      </button>
+    </form>
+  </div>
+
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-shield-halved" style="color:var(--success)"></i> Зачем это нужно</h3>
+    <ul class="pro-sub" style="line-height:1.8;padding-left:18px;margin:10px 0 0">
+      <li>Подтверждённый адрес нельзя «занять» чужой регистрацией.</li>
+      <li>Только на подтверждённый адрес уходят ссылки восстановления пароля.</li>
+      <li>Если адрес не подтверждён, вход блокируется — это защита от спам-регистраций.</li>
+      <li>Администратор может подтвердить адрес вручную в Центре управления.</li>
+    </ul>
+    <div class="pro-row" style="margin-top:14px">
+      <a class="pro-btn pro-btn-sm" href="{{ url_for('pro_legal_doc', slug='privacy') }}">
+        <i class="fa-solid fa-scale-balanced"></i> Политика конфиденциальности
+      </a>
+      <a class="pro-btn pro-btn-sm" href="{{ url_for('pro_keys_page') }}">
+        <i class="fa-solid fa-key"></i> Ключи и сессии
+      </a>
+    </div>
+  </div>
+</div>
+{% endblock %}

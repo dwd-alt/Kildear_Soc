@@ -16,6 +16,21 @@
     <a href="{{ url_for('settings_privacy') }}" class="settings-nav-item {% if request.endpoint == 'settings_privacy' %}active{% endif %}">
         <i class="fa-solid fa-lock"></i> Privacy
     </a>
+    <a href="{{ url_for('settings_security') }}" class="settings-nav-item {% if request.endpoint == 'settings_security' %}active{% endif %}">
+        <i class="fa-solid fa-shield-halved"></i> Безопасность
+    </a>
+    <a href="{{ url_for('pro_keys_page') }}" class="settings-nav-item {% if request.endpoint == 'pro_keys_page' %}active{% endif %}">
+        <i class="fa-solid fa-key"></i> Ключи и сессии
+    </a>
+    <a href="{{ url_for('pro_settings_email') }}" class="settings-nav-item {% if request.endpoint == 'pro_settings_email' %}active{% endif %}">
+        <i class="fa-solid fa-envelope-circle-check"></i> E-mail и подтверждение
+    </a>
+    <a href="{{ url_for('pro_settings_app') }}" class="settings-nav-item {% if request.endpoint == 'pro_settings_app' %}active{% endif %}">
+        <i class="fa-solid fa-mobile-screen"></i> Приложение
+    </a>
+    <a href="{{ url_for('pro_legal_index') }}" class="settings-nav-item {% if request.endpoint and request.endpoint.startswith('pro_legal') %}active{% endif %}">
+        <i class="fa-solid fa-scale-balanced"></i> Право и конфиденциальность
+    </a>
     <a href="{{ url_for('settings_chats') }}" class="settings-nav-item {% if request.endpoint == 'settings_chats' %}active{% endif %}">
         <i class="fa-regular fa-comment"></i> Chat Settings
     </a>
@@ -33,6 +48,12 @@
     </a>
     <a href="{{ url_for('settings_language') }}" class="settings-nav-item {% if request.endpoint == 'settings_language' %}active{% endif %}">
         <i class="fa-solid fa-language"></i> Language
+    </a>
+    <a href="{{ url_for('settings_blocked') }}" class="settings-nav-item {% if request.endpoint == 'settings_blocked' %}active{% endif %}">
+        <i class="fa-solid fa-ban"></i> Blocked users
+    </a>
+    <a href="{{ url_for('settings_oauth') }}" class="settings-nav-item {% if request.endpoint == 'settings_oauth' %}active{% endif %}">
+        <i class="fa-solid fa-link"></i> Linked accounts
     </a>
 </nav>
 

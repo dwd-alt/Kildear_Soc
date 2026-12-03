@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Разработчик — Kildear{% endblock %}
+{% block content %}
+<div style="max-width:1000px;margin:0 auto;padding:28px 16px;">
+    <h1 style="font-size:24px;margin:0 0 6px;"><i class="fa-solid fa-code"></i> Панель разработчика</h1>
+    <p style="color:var(--text-muted);margin:0 0 22px;">Состояние системы, флаги и журнал</p>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:20px;">
+        <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;">
+            <div style="font-size:13px;color:var(--text-muted);">Пользователи</div>
+            <div style="font-size:24px;font-weight:800;">{{ info.users }}</div>
+        </div>
+        <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;">
+            <div style="font-size:13px;color:var(--text-muted);">Посты</div>
+            <div style="font-size:24px;font-weight:800;">{{ info.posts }}</div>
+        </div>
+        <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;">
+            <div style="font-size:13px;color:var(--text-muted);">Сообщения</div>
+            <div style="font-size:24px;font-weight:800;">{{ info.messages }}</div>
+        </div>
+        <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;">
+            <div style="font-size:13px;color:var(--text-muted);">Звонки</div>
+            <div style="font-size:24px;font-weight:800;">{{ info.calls }}</div>
+        </div>
+    </div>
+
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:18px;">
+        <h2 style="font-size:17px;margin:0 0 12px;">Система</h2>
+        <table style="width:100%;font-size:13.5px;border-collapse:collapse;">
+            {% for key, value in info.items() %}
+            <tr style="border-top:1px solid var(--border);">
+                <td style="padding:7px 0;color:var(--text-muted);width:180px;">{{ key }}</td>
+                <td style="padding:7px 0;font-family:monospace;">{{ value }}</td>
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:18px;">
+        <h2 style="font-size:17px;margin:0 0 12px;">Флаги сайта</h2>
+        <form method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="flags">
+            <label style="display:flex;gap:10px;align-items:center;margin-bottom:10px;">
+                <input type="checkbox" name="maintenance_mode" {% if flags.maintenance_mode %}checked{% endif %}>
+                Режим обслуживания (сайт закрыт для всех, кроме персонала)
+            </label>
+            <label style="display:flex;gap:10px;align-items:center;margin-bottom:10px;">
+                <input type="checkbox" name="registration_open" {% if flags.registration_open %}checked{% endif %}>
+                Регистрация открыта
+            </label>
+            <label style="display:flex;gap:10px;align-items:center;margin-bottom:14px;">
+                <input type="checkbox" name="invite_only" {% if flags.invite_only %}checked{% endif %}>
+                Только по приглашениям
+            </label>
+            <button type="submit" class="btn btn-primary">Сохранить</button>
+        </form>
+        <form method="post" style="margin-top:12px;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="clear_cache">
+            <button type="submit" class="btn btn-outline">Сбросить кэши и блокировки</button>
+        </form>
+    </div>
+
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;">
+        <h2 style="font-size:17px;margin:0 0 12px;">Последние действия</h2>
+        {% for row in logs %}
+        <div style="padding:7px 0;border-top:1px solid var(--border);font-size:13px;">
+            <span style="color:var(--text-muted);">{{ row.created_at.strftime('%d.%m %H:%M') }}</span>
+            <code>{{ row.action }}</code>
+            {{ row.actor.username if row.actor else '' }} {{ row.details }}
+        </div>
+        {% else %}
+        <p style="color:var(--text-muted);margin:0;">Пока пусто.</p>
+        {% endfor %}
+        <a href="{{ url_for('admin_audit') }}" class="btn btn-outline btn-sm" style="margin-top:12px;">Весь журнал</a>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+
+{% block title %}Правовой центр — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page">
+  <section class="legal-hero">
+    <div class="pro-eyebrow"><i class="fa-solid fa-scale-balanced"></i> Соответствие международным стандартам</div>
+    <h1>Правовой центр Kildear</h1>
+    <p>
+      Платформа работает по принципам, закреплённым в Уставе ООН, Всеобщей декларации прав
+      человека и Международном пакте о гражданских и политических правах. Свобода выражения
+      защищается, а ограничения применяются только на законных основаниях, соразмерно и с
+      правом на обжалование — как того требуют Регламент ЕС о цифровых услугах (DSA) и GDPR.
+    </p>
+    <div class="pro-row" style="margin-top:18px">
+      <span class="pro-badge pro-badge-info">Версия правил: {{ compliance_version }}</span>
+      <span class="pro-badge pro-badge-muted">Обновлено: {{ legal_updated }}</span>
+      {% if is_creator or is_staff %}
+      <a class="pro-btn pro-btn-sm" href="{{ url_for('pro_transparency') }}">
+        <i class="fa-solid fa-chart-pie"></i> Прозрачность
+      </a>
+      {% endif %}
+    </div>
+  </section>
+
+  <div class="legal-grid" style="margin-bottom:26px">
+    {% for slug in legal_order %}
+      {% set doc = legal_docs[slug] %}
+      <a class="legal-item" href="{{ url_for('pro_legal_doc', slug=slug) }}">
+        <div class="li"><i class="fa-solid {{ doc.icon }}"></i></div>
+        <div>
+          <h4>{{ doc.title }}
+            {% if slug in accepted %}<i class="fa-solid fa-circle-check" style="color:var(--success);font-size:11px"></i>{% endif %}
+          </h4>
+          <p>{{ doc.summary }}</p>
+        </div>
+      </a>
+    {% endfor %}
+  </div>
+
+  <div class="pro-grid pro-grid-3" style="margin-bottom:18px">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-gavel" style="color:var(--warning)"></i> Апелляции</h3>
+      <p class="pro-sub">Любое решение модерации можно обжаловать в течение 6 месяцев.
+        Ответ — до 14 дней, рассмотр — другим сотрудником.</p>
+      <a class="pro-btn" style="margin-top:14px" href="{{ url_for('pro_appeals_page') }}">
+        <i class="fa-solid fa-paper-plane"></i> Подать апелляцию
+      </a>
+    </div>
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-chart-pie" style="color:var(--accent)"></i> Прозрачность</h3>
+      <p class="pro-sub">Сколько жалоб поступило, сколько решений принято и как быстро
+        мы отвечаем.</p>
+      <a class="pro-btn" style="margin-top:14px" href="{{ url_for('pro_transparency') }}">
+        <i class="fa-solid fa-arrow-up-right-from-square"></i> Открыть отчёт
+      </a>
+    </div>
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-cookie-bite" style="color:var(--primary)"></i> Конфиденциальность</h3>
+      <p class="pro-sub">Обязательные cookie нужны для входа. Аналитика — только с вашего
+        согласия; отозвать его можно в любой момент.</p>
+      <div class="pro-row" style="margin-top:14px;gap:8px">
+        <button class="pro-btn pro-btn-sm" onclick="KD_PRO.post('/consent', {cookies: true, analytics: false}).then(function(){KD_PRO.toast('Аналитика отключена','success')})">
+          Только необходимые
+        </button>
+        <button class="pro-btn pro-btn-sm" onclick="KD_PRO.post('/consent', {cookies: true, analytics: true}).then(function(){KD_PRO.toast('Аналитика включена','success')})">
+          Разрешить аналитику
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pro-card">
+    <h3><i class="fa-solid fa-file-signature"></i> Ваши акцепты</h3>
+    {% if current_user.is_authenticated %}
+      <p class="pro-sub">
+        {% if 'terms' in accepted and 'privacy' in accepted %}
+          Условия использования и Политика конфиденциальности приняты (версия {{ compliance_version }}).
+        {% else %}
+          Часть документов ещё не принята. Это требуется для полного доступа к функциям.
+        {% endif %}
+      </p>
+      <form method="post" action="{{ url_for('pro_legal_accept') }}" style="margin-top:12px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="pro-btn pro-btn-primary" type="submit">
+          <i class="fa-solid fa-check"></i> Принять документы ({{ compliance_version }})
+        </button>
+      </form>
+    {% else %}
+      <p class="pro-sub">Войдите, чтобы увидеть статус принятых документов и управлять согласиями.</p>
+      <a class="pro-btn pro-btn-primary" style="margin-top:12px" href="{{ url_for('login') }}">Войти</a>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

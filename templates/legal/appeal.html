@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+
+{% block title %}Апелляции — Kildear{% endblock %}
+
+{% block content %}
+<div class="pro-page">
+  <div class="pro-head">
+    <div>
+      <div class="pro-eyebrow"><i class="fa-solid fa-gavel"></i> Пересмотр решений</div>
+      <h1>Апелляции</h1>
+      <p>Если вы не согласны с заморозкой, блокировкой, ограничением или удалением контента —
+        расскажите, что произошло. Апелляцию рассмотрит сотрудник, не принимавший исходное решение.</p>
+    </div>
+    <a class="pro-btn" href="{{ url_for('pro_legal_doc', slug='sanctions') }}">
+      <i class="fa-solid fa-scale-balanced"></i> Правила санкций
+    </a>
+  </div>
+
+  {% if current_user.is_frozen or current_user.is_banned or current_user.is_restricted %}
+  <div class="pro-card" style="margin-bottom:18px;border-color:rgba(245,158,11,.4);background:rgba(245,158,11,.06)">
+    <div class="pro-row">
+      <i class="fa-solid fa-triangle-exclamation" style="color:var(--warning);font-size:20px"></i>
+      <div>
+        <strong>Действует ограничение</strong>
+        <div class="pro-sub">
+          {% if current_user.is_frozen %}Аккаунт заморожен: {{ current_user.frozen_reason or 'без указания причины' }}.
+          {% elif current_user.is_banned %}Аккаунт заблокирован.
+          {% else %}Публикации ограничены: {{ current_user.restrict_reason or 'нарушение правил' }}.{% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="pro-grid" style="grid-template-columns:minmax(0,1.4fr) minmax(280px,1fr)">
+    <div class="pro-card">
+      <h3><i class="fa-solid fa-paper-plane" style="color:var(--primary)"></i> Новая апелляция</h3>
+      <form method="post" action="{{ url_for('pro_appeal_create') }}" style="margin-top:14px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="pro-field">
+          <label>Что обжалуете</label>
+          <select class="pro-select" name="kind">
+            <option value="sanction">Санкция (заморозка / блокировка / ограничение)</option>
+            <option value="content">Удаление контента</option>
+            <option value="verification">Отказ в верификации</option>
+            <option value="security">Доступ к аккаунту</option>
+          </select>
+        </div>
+        {% if actions %}
+        <div class="pro-field">
+          <label>Связанное решение (необязательно)</label>
+          <select class="pro-select" name="action_id">
+            <option value="">— не выбрано —</option>
+            {% for action in actions %}
+            <option value="{{ action.id }}">#{{ action.id }} · {{ action.action }} · {{ action.created_at|pro_date }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        {% endif %}
+        <div class="pro-field">
+          <label>Объяснение</label>
+          <textarea class="pro-textarea" name="text" required minlength="20"
+                    placeholder="Опишите ситуацию: что произошло, почему считаете решение ошибочным, приложите ссылки."></textarea>
+          <div class="pro-hint">Минимум 20 символов. Не указывайте пароль или коды 2FA.</div>
+        </div>
+        <button class="pro-btn pro-btn-primary" type="submit">
+          <i class="fa-solid fa-paper-plane"></i> Отправить апелляцию
+        </button>
+      </form>
+    </div>
+
+    <div>
+      <div class="pro-card" style="margin-bottom:14px">
+        <h3><i class="fa-solid fa-clock-rotate-left"></i> Мои апелляции</h3>
+        {% for appeal in appeals %}
+        <div style="padding:10px 0;border-bottom:1px solid var(--border)">
+          <div class="pro-row" style="justify-content:space-between">
+            <strong style="font-size:13px">№{{ appeal.id }}</strong>
+            <span class="pro-badge {% if appeal.status == 'pending' %}pro-badge-warn{% elif appeal.status == 'approved' %}pro-badge-ok{% else %}pro-badge-muted{% endif %}">
+              {{ appeal.status }}</span>
+          </div>
+          <div class="pro-sub">{{ appeal.created_at|pro_dt }}</div>
+          <div class="pro-sub" style="margin-top:5px">{{ appeal.text[:140] }}</div>
+          {% if appeal.decision %}<div class="pro-sub" style="margin-top:5px">Решение: {{ appeal.decision }}</div>{% endif %}
+        </div>
+        {% else %}
+        <div class="pro-empty" style="padding:28px"><i class="fa-solid fa-inbox"></i>Апелляций нет.</div>
+        {% endfor %}
+      </div>
+
+      <div class="pro-card">
+        <h3><i class="fa-solid fa-list"></i> Последние решения</h3>
+        {% for action in actions %}
+        <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+          <div class="pro-row" style="justify-content:space-between">
+            <span class="pro-badge pro-badge-warn">{{ action.action }}</span>
+            <span class="pro-sub">{{ action.created_at|pro_date }}</span>
+          </div>
+          <div class="pro-sub">{{ action.reason }}</div>
+        </div>
+        {% else %}
+        <div class="pro-empty" style="padding:28px"><i class="fa-solid fa-check"></i>Решений нет.</div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

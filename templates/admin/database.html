@@ -225,7 +225,7 @@
                     <a href="{{ url_for('admin_download_backup', filename=backup.filename) }}" class="admin-btn admin-btn-primary btn-sm">
                         <i class="fa-solid fa-download"></i> Скачать
                     </a>
-                    <form method="POST" action="{{ url_for('admin_restore_backup', filename=backup.filename) }}" style="display: inline;">
+                    <form method="POST" action="{{ url_for('admin_restore_backup_file', filename=backup.filename) }}" style="display: inline;">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="admin-btn admin-btn-warning btn-sm" onclick="return confirm('Восстановить базу данных из этой резервной копии? Текущие данные будут перезаписаны!')">
                             <i class="fa-solid fa-rotate-left"></i> Восстановить

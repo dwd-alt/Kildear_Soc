@@ -1,7 +1,13 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
+
   <meta charset="UTF-8"/>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#07070f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Kildear">
+  <link rel="apple-touch-icon" href="/static/pwa/apple-touch-icon.png">
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Вход — Kildear</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
@@ -313,6 +319,7 @@
       text-decoration: underline;
     }
   </style>
+  <script>if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(function () {}); }</script>
 </head>
 <body>
   <div class="orb orb-1"></div>
@@ -358,7 +365,7 @@
           <label class="remember">
             <input type="checkbox" name="remember" value="1"> Запомнить меня
           </label>
-          <a href="#" class="forgot">Забыли пароль?</a>
+          <a href="{{ url_for('pro_forgot_password') }}" class="forgot">Забыли пароль?</a>
         </div>
 
         <div class="consent-box">

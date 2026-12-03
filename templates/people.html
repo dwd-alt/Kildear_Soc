@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Люди — Kildear{% endblock %}
+
+{% block content %}
+<div style="max-width:920px;margin:0 auto;padding:24px 16px 60px;">
+  <div style="margin-bottom:18px;">
+    <h1 style="font-size:27px;font-weight:800;margin:0 0 4px;">
+      <i class="fa-solid fa-user-group" style="color:var(--primary)"></i> Люди, которых вы можете знать
+    </h1>
+    <p style="color:var(--text-muted);font-size:13px;margin:0;">
+      Подобрано по общим подпискам, городу и активности.
+    </p>
+  </div>
+
+  {% if people %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;">
+    {% for person in people %}
+    <div class="card" style="padding:16px;display:flex;gap:12px;align-items:flex-start;">
+      <a href="{{ url_for('profile', username=person.username) }}">
+        <img src="{{ person.avatar_url }}" alt="{{ person.username }}"
+             style="width:52px;height:52px;border-radius:50%;object-fit:cover;">
+      </a>
+      <div style="min-width:0;flex:1;">
+        <a href="{{ url_for('profile', username=person.username) }}"
+           style="color:var(--text);font-weight:700;font-size:14px;text-decoration:none;display:block;
+                  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          {{ person.display_name or person.username }}
+        </a>
+        <div style="color:var(--text-dim);font-size:11.5px;margin-bottom:5px;">@{{ person.username }}</div>
+        <div style="color:var(--text-muted);font-size:11px;margin-bottom:9px;">
+          {{ person.follower_count }} подписчиков
+          {% if person.location %} · {{ person.location }}{% endif %}
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="followUser('{{ person.username }}', this)"
+                style="font-size:11.5px;padding:5px 12px;">
+          <i class="fa-solid fa-user-plus"></i> Подписаться
+        </button>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="card" style="text-align:center;padding:50px 20px;">
+    <div style="font-size:40px;margin-bottom:8px;">👥</div>
+    <h3 style="margin:0 0 6px;">Пока нет рекомендаций</h3>
+    <p style="color:var(--text-muted);font-size:13px;margin:0;">
+      Подпишитесь на несколько людей и заполните город в профиле — рекомендации появятся.
+    </p>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

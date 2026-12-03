@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Звонки — Kildear{% endblock %}
+
+{% block content %}
+<style>
+.calls-page{max-width:760px;margin:0 auto;padding:24px 16px}
+.calls-title{font-size:26px;font-weight:800;margin:0 0 20px;display:flex;align-items:center;gap:10px}
+.calls-list{display:flex;flex-direction:column;gap:8px}
+.call-row{display:flex;align-items:center;gap:14px;padding:14px 16px;background:var(--card);border:1px solid var(--border);border-radius:14px}
+.call-row img{width:48px;height:48px;border-radius:50%;object-fit:cover}
+.call-main{flex:1;min-width:0}
+.call-name{font-weight:600;font-size:15px}
+.call-meta{font-size:12.5px;color:var(--text-muted);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.call-status{display:inline-flex;align-items:center;gap:5px}
+.call-status.missed{color:#ef4444}
+.call-status.completed{color:#22c55e}
+.call-status.rejected{color:#f59e0b}
+.call-btn{width:40px;height:40px;border-radius:50%;border:none;cursor:pointer;background:var(--primary);color:#fff;font-size:15px}
+.call-btn:hover{opacity:.9}
+.empty{text-align:center;padding:60px 20px;color:var(--text-muted);background:var(--card);border-radius:16px;border:1px dashed var(--border)}
+</style>
+
+<div class="calls-page">
+    <h1 class="calls-title"><i class="fa-solid fa-phone" style="color:var(--primary)"></i> Звонки</h1>
+
+    {% if items %}
+    <div class="calls-list">
+        {% for item in items %}
+        {% set call = item.call %}
+        <div class="call-row">
+            <img src="{{ item.other.avatar_url }}" alt="{{ item.other.username }}">
+            <div class="call-main">
+                <div class="call-name">{{ item.other.display_name or item.other.username }}</div>
+                <div class="call-meta">
+                    {% if item.outgoing %}
+                    <span><i class="fa-solid fa-arrow-up-right-from-square"></i> Исходящий</span>
+                    {% else %}
+                    <span><i class="fa-solid fa-arrow-down-long"></i> Входящий</span>
+                    {% endif %}
+                    <span class="call-status {{ call.status }}">
+                        {% if call.status == 'missed' %}<i class="fa-solid fa-phone-slash"></i> Пропущен
+                        {% elif call.status == 'rejected' %}<i class="fa-solid fa-ban"></i> Отклонён
+                        {% elif call.status == 'completed' %}<i class="fa-solid fa-check"></i> Завершён
+                        {% else %}<i class="fa-solid fa-phone"></i> В процессе{% endif %}
+                    </span>
+                    {% if call.duration %}
+                    <span>{{ '%02d:%02d'|format(call.duration // 60, call.duration % 60) }}</span>
+                    {% endif %}
+                    <span>{{ call.started_at|timeago }}</span>
+                    <span>{{ 'Видео' if call.call_type == 'video' else 'Аудио' }}</span>
+                </div>
+            </div>
+            <button class="call-btn" data-kd-call="audio"
+                    data-peer-id="{{ item.other.id }}" data-peer-name="{{ item.other.username }}"
+                    data-peer-avatar="{{ item.other.avatar_url }}"
+                    title="Позвонить">
+                <i class="fa-solid fa-phone"></i>
+            </button>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">
+        <i class="fa-solid fa-phone-slash" style="font-size:38px;margin-bottom:12px;display:block;"></i>
+        Пока нет звонков.
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
