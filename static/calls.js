@@ -291,12 +291,22 @@
             data.type === 'video' ? 'Видеозвонок' : 'Аудиозвонок';
         $('kdIncomingCall').classList.add('open');
         startRingtone();
+        // На телефоне дополнительно вибрируем — звук может быть заблокирован
+        // браузером до первого касания страницы.
+        if (navigator.vibrate) {
+            try { navigator.vibrate([500, 250, 500, 250, 500]); } catch (e) { /* ignore */ }
+        }
+        try { document.title = '📞 Входящий звонок — Kildear'; } catch (e) { /* ignore */ }
     }
 
     function hideIncoming() {
         const modal = $('kdIncomingCall');
         if (modal) modal.classList.remove('open');
         stopRingtone();
+        if (navigator.vibrate) {
+            try { navigator.vibrate(0); } catch (e) { /* ignore */ }
+        }
+        try { document.title = 'Chat with @' + (state.call ? state.call.peerName : '') + ' — Kildear'; } catch (e) { /* ignore */ }
     }
 
     function showOutgoing() {
@@ -486,6 +496,7 @@
         state.sharing = false;
         state.hasRemoteVideo = false;
         state.call = null;
+        lastSignalId = 0;
 
         const remote = remoteVideoEl();
         if (remote) { remote.srcObject = null; remote.classList.remove('visible'); }
@@ -571,9 +582,36 @@
         state.pendingCandidates = [];
     }
 
+    let lastSignalId = 0;
+
+    function socketReady() {
+        return !!(state.socket && state.socket.connected);
+    }
+
     function sendSignal(payload) {
-        if (!state.socket || !state.call) return;
-        state.socket.emit('call_signal', { call_id: state.call.id, payload: payload });
+        if (!state.call) return;
+        if (socketReady()) {
+            state.socket.emit('call_signal', { call_id: state.call.id, payload: payload });
+            return;
+        }
+        // WebSocket недоступен — отправляем сигнал по HTTP
+        api('/api/call/' + state.call.id + '/signal', {
+            method: 'POST',
+            body: JSON.stringify({ payload: payload }),
+        }).catch(function () { /* ignore */ });
+    }
+
+    async function pollSignals() {
+        if (!state.call || socketReady()) return;
+        try {
+            const data = await api('/api/call/' + state.call.id +
+                '/signals?after=' + lastSignalId);
+            const signals = (data && data.signals) || [];
+            for (const item of signals) {
+                if (item.id > lastSignalId) lastSignalId = item.id;
+                await handleSignal({ call_id: state.call.id, payload: item.payload });
+            }
+        } catch (error) { /* ignore */ }
     }
 
     async function makeOffer() {
@@ -630,9 +668,22 @@
     /* ── Входящий звонок ────────────────────────────────────────────────── */
 
     function onIncoming(data) {
+        if (!data) return;
+        // Уже показываем этот же звонок — второй раз не открываем
+        if (state.call && Number(state.call.id) === Number(data.call_id)) return;
+
+        // Если остался «мусорный» state.call от прошлого звонка (нет соединения,
+        // окна не открыты) — сбрасываем, иначе входящий будет молча отклонён.
         if (state.call) {
-            api('/call/' + data.call_id + '/reject', { method: 'POST' }).catch(function () {});
-            return;
+            const stageOpen = $('kdCallStage') && $('kdCallStage').classList.contains('open');
+            const incomingOpen = $('kdIncomingCall') && $('kdIncomingCall').classList.contains('open');
+            const outgoingOpen = $('kdOutgoingCall') && $('kdOutgoingCall').classList.contains('open');
+            if (!state.pc && !stageOpen && !incomingOpen && !outgoingOpen) {
+                cleanupPeer();
+            } else {
+                api('/call/' + data.call_id + '/reject', { method: 'POST' }).catch(function () {});
+                return;
+            }
         }
         state.call = {
             id: data.call_id,
@@ -649,6 +700,15 @@
                 rejectIncoming(true);
             }
         }, 45000);
+    }
+
+    function acceptedByPeer() {
+        if (!state.call) return;
+        if (state.outgoingTimeout) clearTimeout(state.outgoingTimeout);
+        state.outgoingTimeout = null;
+        hideOutgoing();
+        showStage();
+        setStatus('Соединение…');
     }
 
     async function acceptIncoming() {
@@ -819,10 +879,7 @@
         state.socket.on('call_accepted', function (data) {
             if (!state.call || Number(data.call_id) !== Number(state.call.id)) return;
             if (state.call.role !== 'caller') return;
-            if (state.outgoingTimeout) clearTimeout(state.outgoingTimeout);
-            hideOutgoing();
-            showStage();
-            setStatus('Соединение…');
+            acceptedByPeer();
         });
         state.socket.on('call_rejected', function (data) {
             if (state.call && Number(data.call_id) === Number(state.call.id)) {
@@ -841,6 +898,104 @@
             }
         });
     }
+
+    /* ── Поллинг-фолбэк (если WebSocket недоступен) ─────────────────────── */
+
+    let pollTimer = null;
+    let pollBusy = false;
+
+    function isRingingShown() {
+        const modal = $('kdIncomingCall');
+        return !!(modal && modal.classList.contains('open'));
+    }
+
+    async function pollCalls() {
+        if (pollBusy) return;
+        pollBusy = true;
+        try {
+            if (state.call) {
+                await pollSignals();
+            }
+            if (!state.call) {
+                // Нет активного звонка — ищем входящий
+                const data = await api('/api/calls/incoming');
+                if (data && data.call) {
+                    onIncoming(data.call);
+                }
+                return;
+            }
+
+            if (state.call.role === 'caller' && !state.startedAt) {
+                // Исходящий ещё звонит — узнаём, приняли ли
+                const info = await api('/call/' + state.call.id);
+                if (info.status === 'ongoing') {
+                    acceptedByPeer();
+                } else if (info.status === 'rejected') {
+                    toastSafe('Собеседник отклонил звонок', 'info');
+                    cleanupPeer();
+                } else if (info.status === 'missed') {
+                    toastSafe('Собеседник не ответил', 'info');
+                    cleanupPeer();
+                } else if (info.status === 'completed') {
+                    cleanupPeer();
+                }
+                return;
+            }
+
+            if (state.call.role === 'callee' && !state.startedAt && isRingingShown()) {
+                // Входящий показан — проверяем, не отменил ли звонящий
+                const info = await api('/call/' + state.call.id);
+                if (['rejected', 'missed', 'completed'].indexOf(info.status) !== -1) {
+                    hideIncoming();
+                    cleanupPeer();
+                    toastSafe('Звонок отменён', 'info');
+                }
+                return;
+            }
+
+            if (state.call.role === 'callee' && !state.startedAt && !isRingingShown()) {
+                // Окно почему-то закрыто, а звонок ещё идёт — показываем снова
+                const data = await api('/api/calls/incoming');
+                if (data && data.call && Number(data.call.call_id) === Number(state.call.id)) {
+                    showIncoming(data.call);
+                }
+                return;
+            }
+
+            if (state.startedAt) {
+                // Идёт разговор — следим, не завершил ли собеседник
+                const info = await api('/call/' + state.call.id);
+                if (['completed', 'rejected', 'missed'].indexOf(info.status) !== -1) {
+                    cleanupPeer();
+                    toastSafe('Звонок завершён', 'info');
+                }
+            }
+        } catch (error) {
+            /* тихо: сеть может моргать */
+        } finally {
+            pollBusy = false;
+        }
+    }
+
+    function startPolling() {
+        if (pollTimer) return;
+        // На страницах без авторизации не опрашиваем сервер зря
+        if (!document.querySelector('.sidebar-user') && !document.getElementById('currentUserId')) {
+            return;
+        }
+        const loop = function () {
+            pollTimer = setTimeout(async function () {
+                await pollCalls();
+                loop();
+            }, state.call ? 1200 : 4000);
+        };
+        pollCalls();
+        loop();
+    }
+
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) pollCalls();
+    });
 
     /* ── Возобновление после перезагрузки ───────────────────────────────── */
 
@@ -878,6 +1033,7 @@
     function init() {
         injectUI();
         initSocket();
+        startPolling();
 
         document.querySelectorAll('[data-kd-call]').forEach(function (button) {
             button.addEventListener('click', function (event) {

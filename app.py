@@ -1921,6 +1921,16 @@ class Call(db.Model):
     callee = db.relationship("User", foreign_keys=[callee_id])
 
 
+class CallSignal(db.Model):
+    """HTTP-фолбэк сигналинга WebRTC (если WebSocket недоступен)."""
+    __tablename__ = 'call_signal'
+    id = db.Column(db.Integer, primary_key=True)
+    call_id = db.Column(db.Integer, db.ForeignKey('call.id'), nullable=False, index=True)
+    sender_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    payload = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+
+
 class Report(db.Model):
     __tablename__ = 'report'
     id = db.Column(db.Integer, primary_key=True)
@@ -4730,7 +4740,24 @@ def start_call():
             return jsonify({"error": "Cannot call yourself"}), 400
         if current_user.is_blocked(callee):
             return jsonify({"error": "Cannot call blocked user"}), 403
-        if _active_call_for(current_user.id) or _active_call_for(callee.id):
+
+        # Зависшие «звонящие» звонки не должны блокировать новые попытки
+        stale_limit = datetime.utcnow() - timedelta(seconds=65)
+        for stuck in Call.query.filter(
+                Call.status == 'ringing',
+                Call.started_at <= stale_limit).all():
+            stuck.status = 'missed'
+            stuck.ended_at = datetime.utcnow()
+        db.session.commit()
+
+        active = _active_call_for(current_user.id) or _active_call_for(callee.id)
+        if active:
+            # Если это тот же самый звонок, который ещё звонит — переиспользуем
+            if (active.status == 'ringing'
+                    and active.caller_id == current_user.id
+                    and active.callee_id == callee.id):
+                return jsonify({"success": True, "call_id": active.id,
+                                "webrtc_config": _webrtc_config(), "reused": True})
             return jsonify({"error": "User is already in a call"}), 409
 
         call = Call(caller_id=current_user.id, callee_id=callee.id,
@@ -4808,16 +4835,131 @@ def end_call(call_id):
     if current_user.id not in (call.caller_id, call.callee_id):
         return jsonify({"error": "Not authorized"}), 403
     was_ongoing = call.status == 'ongoing'
-    call.status = 'completed' if was_ongoing else ('missed' if call.status == 'ringing' else call.status)
+    was_ringing = call.status == 'ringing'
+    call.status = 'completed' if was_ongoing else ('missed' if was_ringing else call.status)
     call.ended_at = datetime.utcnow()
-    if call.started_at:
+    if was_ongoing and call.started_at:
         call.duration = max(0, int((call.ended_at - call.started_at).total_seconds()))
-    db.session.commit()
     other_id = call.callee_id if current_user.id == call.caller_id else call.caller_id
+    # Звонящий отменил звонок до ответа — получателю нужно уведомление
+    # «пропущенный», иначе он вообще не узнает, что ему звонили.
+    if was_ringing and current_user.id == call.caller_id:
+        try:
+            db.session.add(Notification(
+                user_id=other_id, from_user_id=current_user.id,
+                type='missed_call', call_id=call.id,
+                text='Пропущенный звонок'))
+        except Exception:
+            logger.warning("missed_call notification failed", exc_info=True)
+    db.session.commit()
     socketio.emit("call_ended", {
         "call_id": call.id, "ended_by": current_user.id, "duration": call.duration,
     }, room=f"user_{other_id}")
     return jsonify({"success": True, "duration": call.duration})
+
+
+@app.route("/api/call/<int:call_id>/signal", methods=["POST"])
+@login_required
+def api_call_signal_post(call_id):
+    """Приём WebRTC-сигнала по HTTP (фолбэк, если сокеты не работают)."""
+    call = db.session.get(Call, call_id)
+    if not call or current_user.id not in (call.caller_id, call.callee_id):
+        return jsonify({"error": "Not authorized"}), 403
+    data = request.get_json(silent=True) or {}
+    payload = data.get("payload")
+    if not payload:
+        return jsonify({"error": "payload required"}), 400
+    try:
+        raw = json.dumps(payload)[:20000]
+    except Exception:
+        return jsonify({"error": "bad payload"}), 400
+    signal = CallSignal(call_id=call.id, sender_id=current_user.id, payload=raw)
+    db.session.add(signal)
+    db.session.commit()
+    target_id = call.callee_id if current_user.id == call.caller_id else call.caller_id
+    # Если у собеседника есть сокет — доставим мгновенно
+    socketio.emit("call_signal", {
+        "call_id": call.id, "from": current_user.id, "payload": payload,
+    }, room=f"user_{target_id}")
+    return jsonify({"ok": True, "id": signal.id})
+
+
+@app.route("/api/call/<int:call_id>/signals")
+@login_required
+def api_call_signal_list(call_id):
+    """Выдача сигналов собеседника после указанного id (поллинг-фолбэк)."""
+    call = db.session.get(Call, call_id)
+    if not call or current_user.id not in (call.caller_id, call.callee_id):
+        return jsonify({"error": "Not authorized"}), 403
+    try:
+        after = int(request.args.get("after") or 0)
+    except (TypeError, ValueError):
+        after = 0
+    rows = (CallSignal.query
+            .filter(CallSignal.call_id == call.id,
+                    CallSignal.sender_id != current_user.id,
+                    CallSignal.id > after)
+            .order_by(CallSignal.id.asc()).limit(100).all())
+    items = []
+    for row in rows:
+        try:
+            payload = json.loads(row.payload)
+        except Exception:
+            continue
+        items.append({"id": row.id, "payload": payload})
+    return jsonify({"signals": items})
+
+
+@app.route("/api/calls/incoming")
+@login_required
+def api_incoming_call():
+    """Поллинг-фолбэк для входящих звонков.
+
+    Если WebSocket недоступен (CDN заблокирован, прокси без upgrade),
+    клиент опрашивает этот эндпоинт и всё равно показывает окно звонка.
+    """
+    call = (Call.query
+            .filter(Call.callee_id == current_user.id, Call.status == 'ringing')
+            .order_by(Call.id.desc()).first())
+    if not call:
+        return jsonify({"call": None})
+    caller = db.session.get(User, call.caller_id)
+    if not caller:
+        return jsonify({"call": None})
+    return jsonify({"call": {
+        "call_id": call.id,
+        "caller_id": caller.id,
+        "caller_username": caller.username,
+        "caller_display_name": caller.display_name or caller.username,
+        "caller_avatar": caller.avatar_url,
+        "type": call.call_type,
+        "webrtc_config": _webrtc_config(),
+        "created_at": call.started_at.isoformat() if call.started_at else None,
+    }})
+
+
+@app.route("/api/calls/active")
+@login_required
+def api_active_call():
+    """Текущий активный звонок пользователя (для поллинга статуса)."""
+    call = _active_call_for(current_user.id)
+    if not call:
+        return jsonify({"call": None})
+    other_id = call.callee_id if current_user.id == call.caller_id else call.caller_id
+    other = db.session.get(User, other_id)
+    return jsonify({"call": {
+        "call_id": call.id,
+        "status": call.status,
+        "type": call.call_type,
+        "role": "caller" if current_user.id == call.caller_id else "callee",
+        "peer": {
+            "id": other.id,
+            "username": other.username,
+            "display_name": other.display_name or other.username,
+            "avatar": other.avatar_url,
+        } if other else None,
+        "webrtc_config": _webrtc_config(),
+    }})
 
 
 @app.route("/calls")
@@ -7586,15 +7728,18 @@ def on_call_signal(data):
 
 
 def cleanup_stale_calls():
-    """Помечает зависшие звонки (ringing > 60 c) как пропущенные."""
-    threshold = datetime.utcnow() - timedelta(seconds=60)
+    """Помечает зависшие звонки (ringing > 45 c) как пропущенные."""
+    threshold = datetime.utcnow() - timedelta(seconds=45)
     stale = Call.query.filter(Call.status == 'ringing', Call.started_at <= threshold).all()
     for call in stale:
         call.status = 'missed'
         call.ended_at = datetime.utcnow()
-        db.session.add(Notification(
-            user_id=call.callee_id, from_user_id=call.caller_id, type='missed_call',
-            call_id=call.id, text='Пропущенный звонок'))
+        existing = Notification.query.filter_by(
+            user_id=call.callee_id, type='missed_call', call_id=call.id).first()
+        if not existing:
+            db.session.add(Notification(
+                user_id=call.callee_id, from_user_id=call.caller_id, type='missed_call',
+                call_id=call.id, text='Пропущенный звонок'))
     if stale:
         db.session.commit()
         logger.info("Помечено пропущенных звонков: %s", len(stale))

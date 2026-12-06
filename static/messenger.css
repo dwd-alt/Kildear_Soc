@@ -11,7 +11,9 @@
 
 /* ── Каркас ───────────────────────────────────────────────────────────── */
 .chat-container {
-  height: calc(100dvh - 60px);
+  height: calc(100dvh - var(--kd-chat-offset, 0px));
+  min-height: 0;
+  overflow: hidden;
   background: radial-gradient(circle at 80% 0%, rgba(124, 111, 255, .07), transparent 45%),
               var(--bg);
 }
@@ -585,10 +587,13 @@
 }
 
 /* Мобильная версия */
-@media (max-width: 860px) {
-  .chat-container { height: calc(100dvh - 60px); }
-  .chat-sidebar { width: 100%; }
-  .message-bubble { max-width: 80%; }
+@media (max-width: 900px) {
+  .chat-container {
+    height: var(--kd-vh, 100dvh);
+    height: 100dvh;
+  }
+  .chat-sidebar { display: none; }
+  .message-bubble { max-width: 84%; }
   .message-actions { display: none !important; }
   .messages-area { padding: 14px 12px 8px; }
   .chat-input-area { padding: 8px 10px 12px; }
