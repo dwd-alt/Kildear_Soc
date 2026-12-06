@@ -892,13 +892,91 @@
     }
   }
 
-  @media (max-width: 768px) {
-    .chat-sidebar {
-      display: none;
+  /* ── Мобильная и адаптивная вёрстка ─────────────────────────────────── */
+
+  /* Каркас: чат всегда занимает ровно видимую область, без «двигания» страницы */
+  body.kd-chat-page { overflow: hidden; }
+  body.kd-chat-page .app-shell { min-height: 0; height: 100dvh; }
+  body.kd-chat-page .main-content { min-height: 0; height: 100dvh; overflow: hidden; }
+
+  .chat-container {
+    height: calc(100dvh - var(--kd-chat-offset, 60px));
+    min-height: 0;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .chat-main {
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .chat-header { flex-shrink: 0; }
+  .messages-area {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chat-input-area {
+    flex-shrink: 0;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (max-width: 900px) {
+    /* На телефоне шапку сайта убираем — у чата своя шапка с «назад» */
+    body.kd-chat-page .topbar { display: none !important; }
+    .chat-container {
+      height: var(--kd-vh, 100dvh);
+      height: 100dvh;
     }
-    .back-btn {
-      display: flex;
+    .chat-sidebar { display: none !important; }
+    .back-btn { display: flex; }
+
+    .chat-header {
+      padding: 9px 10px;
+      gap: 9px;
+      padding-top: calc(9px + env(safe-area-inset-top, 0px));
     }
+    .chat-avatar img { width: 38px; height: 38px; }
+    .chat-name { font-size: 14.5px; }
+    .chat-status { font-size: 11px; }
+    .chat-actions { gap: 2px; flex-shrink: 0; }
+    .chat-action-btn { width: 34px; height: 34px; border-radius: 9px; }
+    .kd-hide-sm { display: none !important; }
+
+    .messages-area { padding: 12px 10px 8px; gap: 9px; }
+    .message { gap: 7px; padding: 2px 0; }
+    .message-avatar img { width: 30px; height: 30px; }
+    .message-bubble {
+      max-width: 84%;
+      padding: 9px 13px;
+      font-size: 0.93rem;
+      border-radius: 16px;
+    }
+
+    .chat-input-area { padding: 7px 8px calc(7px + env(safe-area-inset-bottom, 0px)); }
+    .input-wrapper { gap: 7px; align-items: flex-end; }
+    /* 16px в поле — иначе iOS зумит страницу при фокусе */
+    .input-wrapper textarea { padding: 10px 14px; font-size: 16px; border-radius: 20px; }
+    .send-btn { width: 44px; height: 44px; flex-shrink: 0; }
+    .composer-tools { display: none; }
+
+    .emoji-picker, .sticker-picker {
+      left: 8px;
+      right: 8px;
+      max-width: none;
+      bottom: 72px;
+    }
+    .pinned-bar { padding: 7px 10px; }
+    .reply-indicator { margin: 0 10px; }
+    .typing-indicator { padding: 3px 12px 6px; }
+  }
+
+  @media (max-width: 420px) {
+    .chat-avatar img { width: 34px; height: 34px; }
+    .message-bubble { max-width: 88%; }
+    .chat-action-btn { width: 32px; height: 32px; }
   }
 
   .back-btn {
@@ -906,9 +984,13 @@
     background: none;
     border: none;
     color: var(--text);
-    font-size: 1.2rem;
+    font-size: 1.15rem;
     cursor: pointer;
+    padding: 6px 8px;
+    border-radius: 9px;
+    flex-shrink: 0;
   }
+  .back-btn:hover { background: rgba(255, 255, 255, .06); }
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='messenger.css') }}">
 {% endblock %}
@@ -961,7 +1043,7 @@
         </div>
       </div>
       <div class="chat-actions">
-        <button class="chat-action-btn" id="chatSearchBtn" title="Поиск по чату (Ctrl+F)">
+        <button class="chat-action-btn kd-hide-sm" id="chatSearchBtn" title="Поиск по чату (Ctrl+F)">
           <i class="fa-solid fa-magnifying-glass"></i>
         </button>
         {% if not partner.is_bot %}
@@ -971,14 +1053,14 @@
         <button class="chat-action-btn" onclick="startCall('video')" title="Видеозвонок">
           <i class="fa-solid fa-video"></i>
         </button>
-        <a class="chat-action-btn" href="{{ url_for('calls_page') }}" title="История звонков">
+        <a class="chat-action-btn kd-hide-sm" href="{{ url_for('calls_page') }}" title="История звонков">
           <i class="fa-solid fa-clock-rotate-left"></i>
         </a>
         {% endif %}
-        <button class="chat-action-btn" onclick="toggleEmojiPicker()" title="Emoji">
+        <button class="chat-action-btn kd-hide-sm" onclick="toggleEmojiPicker()" title="Emoji">
           <i class="fa-regular fa-face-smile"></i>
         </button>
-        <button class="chat-action-btn" onclick="toggleStickerPicker()" title="Stickers">
+        <button class="chat-action-btn kd-hide-sm" onclick="toggleStickerPicker()" title="Stickers">
           <i class="fa-regular fa-face-laugh"></i>
         </button>
       </div>
@@ -1193,7 +1275,6 @@
 <input type="hidden" id="currentUserId" value="{{ current_user.id }}">
 <input type="hidden" id="isBlocked" value="{{ 'true' if is_blocked else 'false' }}">
 
-<script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
 <script>
   window.KD_BOT = {
     isBot: {{ 'true' if partner.is_bot else 'false' }},
@@ -1202,6 +1283,25 @@
   };
 </script>
 <script src="{{ url_for('static', filename='messenger.js') }}"></script>
+<script>
+// Если клиент Socket.IO не загрузился (CDN заблокирован), не роняем страницу:
+// чат продолжит работать через HTTP-поллинг, звонки — через свой поллинг.
+if (typeof io !== 'function') {
+  console.warn('[kildear] Socket.IO недоступен, включаю HTTP-фолбэк');
+  window.io = function () {
+    var stub = {
+      connected: false,
+      on: function () { return stub; },
+      off: function () { return stub; },
+      emit: function () { return stub; },
+      connect: function () { return stub; },
+      disconnect: function () { return stub; },
+      close: function () { return stub; },
+    };
+    return stub;
+  };
+}
+</script>
 <script>
 // ============================================================
 // INITIALIZATION
@@ -2631,5 +2731,49 @@ document.addEventListener('click', function(e) {
     document.getElementById('stickerPicker').classList.remove('show');
   }
 });
+
+// ============================================================
+// АДАПТИВНАЯ ВЫСОТА ЧАТА (мобильные браузеры, клавиатура)
+// ============================================================
+
+(function () {
+  document.body.classList.add('kd-chat-page');
+
+  function fit() {
+    var vv = window.visualViewport;
+    var height = vv ? Math.round(vv.height) : window.innerHeight;
+    document.documentElement.style.setProperty('--kd-vh', height + 'px');
+
+    var topbar = document.querySelector('.topbar');
+    var mobile = window.matchMedia('(max-width: 900px)').matches;
+    var offset = 0;
+    if (!mobile && topbar && getComputedStyle(topbar).display !== 'none') {
+      offset = Math.round(topbar.getBoundingClientRect().height);
+    }
+    document.documentElement.style.setProperty('--kd-chat-offset', offset + 'px');
+  }
+
+  fit();
+  window.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', function () {
+    setTimeout(fit, 260);
+  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', fit);
+    window.visualViewport.addEventListener('scroll', fit);
+  }
+
+  // Держим последнее сообщение в зоне видимости после изменения высоты
+  var area = document.getElementById('messagesArea');
+  if (area) {
+    var stick = true;
+    area.addEventListener('scroll', function () {
+      stick = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
+    });
+    window.addEventListener('resize', function () {
+      if (stick) area.scrollTop = area.scrollHeight;
+    });
+  }
+})();
 </script>
 {% endblock %}
