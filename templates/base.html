@@ -15,9 +15,26 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet"/>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com"/>
+  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net"/>
+  <link rel="dns-prefetch" href="https://cdn.socket.io"/>
+  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet"
+        media="print" onload="this.media='all'">
+  <noscript>
+    <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+  </noscript>
+
+  <!-- Иконки и Bootstrap-сетка не блокируют первую отрисовку:
+       грузим как «печатные», затем переключаем на экран. -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"
+        media="print" onload="this.media='all'">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"
+        media="print" onload="this.media='all'">
+  <noscript>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+  </noscript>
+
   <link rel="stylesheet" href="{{ url_for('static', filename='pro.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='quick.css') }}">
   <link rel="manifest" href="/manifest.webmanifest">
@@ -28,10 +45,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Kildear">
   <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='pwa/apple-touch-icon.png') }}">
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-  <!-- VK ID SDK -->
-  <script src="https://unpkg.com/@vkid/sdk@2.6.1/dist-sdk/umd/index.js"></script>
+  <!-- Bootstrap JS нужен только на страницах с модалками (admin/banners) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <style>
     /* ── Design Tokens ───────────────────────────────────────────────── */
@@ -905,18 +920,43 @@
   </div>
 </div>
 
-<!-- Socket.IO client: несколько CDN, чтобы чат и звонки работали,
-     даже если основной CDN заблокирован провайдером. -->
-<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+<!-- Socket.IO грузим асинхронно и с запасными CDN: страница не ждёт его,
+     а чат/звонки работают через HTTP-поллинг, пока библиотека не подъедет. -->
 <script>
-  if (!window.io) {
-    document.write('<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js"><\/script>');
+(function () {
+  var CDNS = [
+    'https://cdn.socket.io/4.7.2/socket.io.min.js',
+    'https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js',
+    'https://unpkg.com/socket.io-client@4.7.2/dist/socket.io.min.js'
+  ];
+  var index = 0;
+
+  function ready() {
+    window.dispatchEvent(new Event('kdsocketready'));
   }
-</script>
-<script>
-  if (!window.io) {
-    document.write('<script src="https://unpkg.com/socket.io-client@4.7.2/dist/socket.io.min.js"><\/script>');
+
+  function next() {
+    if (window.io) { ready(); return; }
+    if (index >= CDNS.length) {
+      console.warn('[kildear] Socket.IO не загрузился ни с одного CDN');
+      return;
+    }
+    var script = document.createElement('script');
+    script.src = CDNS[index++];
+    script.async = true;
+    script.onload = function () { if (window.io) ready(); else next(); };
+    script.onerror = function () { next(); };
+    document.head.appendChild(script);
   }
+
+  if (window.io) { ready(); return; }
+  // Начинаем сразу, но не блокируем разбор страницы
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', next);
+  } else {
+    next();
+  }
+})();
 </script>
 <div class="qp-overlay" id="qpOverlay" aria-hidden="true">
   <div class="qp-dialog" role="dialog" aria-modal="true" aria-label="Быстрый переход по сайту">
