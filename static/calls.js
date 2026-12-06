@@ -871,11 +871,22 @@
     /* ── Socket ─────────────────────────────────────────────────────────── */
 
     function initSocket() {
-        if (typeof io !== 'function') return;
+        if (typeof io !== 'function') {
+            // Socket.IO ещё не загрузился — подождём и подключимся позже.
+            // Пока работает HTTP-поллинг, звонки не теряются.
+            window.addEventListener('kdsocketready', function () {
+                if (!state.socket) initSocket();
+            }, { once: true });
+            return;
+        }
         state.socket = io();
 
         state.socket.on('incoming_call', onIncoming);
         state.socket.on('call_signal', handleSignal);
+        // После переподключения могли пропустить входящий — проверим сразу
+        state.socket.on('connect', function () {
+            setTimeout(pollCalls, 300);
+        });
         state.socket.on('call_accepted', function (data) {
             if (!state.call || Number(data.call_id) !== Number(state.call.id)) return;
             if (state.call.role !== 'caller') return;
@@ -916,7 +927,9 @@
             if (state.call) {
                 await pollSignals();
             }
-            if (!state.call) {
+            // Если WebSocket подключён, входящий придёт по нему — не дублируем запрос.
+            // Поллинг остаётся страховкой для заблокированных сетей.
+            if (!state.call && !socketReady()) {
                 // Нет активного звонка — ищем входящий
                 const data = await api('/api/calls/incoming');
                 if (data && data.call) {

@@ -12,6 +12,7 @@ import re
 import time
 import uuid
 import base64
+import gzip
 import logging
 import platform
 import json
@@ -203,6 +204,9 @@ _load_dotenv()
 #  App Configuration
 # ──────────────────────────────────────────────────────────────────────────────
 app = Flask(__name__)
+
+# Статику браузер держит неделю — меньше запросов и мгновенные переходы.
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 604800
 
 # Определяем окружение
 is_production = os.environ.get('FLASK_ENV', '').lower() == 'production'
@@ -2569,7 +2573,9 @@ def security_headers(response):
     else:
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     if response.mimetype == "text/html":
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        # no-cache (без no-store) — страница всегда проверяется на свежесть,
+        # но браузер может держать её в bfcache: «назад» работает мгновенно.
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Permissions-Policy"] = (
         "camera=(self), microphone=(self), geolocation=(), payment=()")
@@ -2578,12 +2584,12 @@ def security_headers(response):
     response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
     csp = [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' https://cdn.socket.io https://cdnjs.cloudflare.com https://unpkg.com https://accounts.google.com https://oauth.vk.com https://login.yandex.ru",
-        "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com",
-        "font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com",
+        "script-src 'self' 'unsafe-inline' https://cdn.socket.io https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://accounts.google.com https://oauth.vk.com https://login.yandex.ru",
+        "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://fonts.googleapis.com",
+        "font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
         "media-src 'self' blob:",
-        "connect-src 'self' wss: ws:",
+        "connect-src 'self' wss: ws: https://cdn.socket.io https://cdn.jsdelivr.net https://unpkg.com",
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",
@@ -2591,6 +2597,108 @@ def security_headers(response):
         "frame-src https://oauth.vk.com https://accounts.google.com https://login.yandex.ru",
     ]
     response.headers["Content-Security-Policy"] = '; '.join(csp)
+    return response
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  Сжатие и кэширование статики (ускорение загрузки)
+# ──────────────────────────────────────────────────────────────────────────────
+
+COMPRESSIBLE_TYPES = (
+    "text/html", "text/css", "text/javascript", "application/javascript",
+    "application/json", "image/svg+xml", "text/plain", "application/manifest+json",
+)
+
+_STATIC_MIME = {
+    ".js": "application/javascript",
+    ".css": "text/css",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".webmanifest": "application/manifest+json",
+}
+
+
+@app.before_request
+def serve_precompressed_static():
+    """Отдаёт заранее сжатые .gz-копии JS/CSS.
+
+    Flask отдаёт статику потоком (direct_passthrough), поэтому обычный
+    after_request её не сжимает. Здесь мы готовим .gz один раз и отдаём
+    готовый файл — экономия ~70% трафика на main.js и calls.js.
+    """
+    path = request.path or ""
+    if request.method != "GET" or not path.startswith("/static/"):
+        return None
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".js", ".css", ".json", ".svg", ".webmanifest"):
+        return None
+    if "gzip" not in (request.headers.get("Accept-Encoding") or ""):
+        return None
+    rel = path[len("/static/"):]
+    try:
+        source = safe_path_join(app.static_folder, rel)
+    except Exception:
+        return None
+    if not source or not os.path.isfile(source):
+        return None
+    gz_path = source + ".gz"
+    try:
+        if (not os.path.isfile(gz_path)
+                or os.path.getmtime(gz_path) < os.path.getmtime(source)):
+            with open(source, "rb") as src:
+                payload = src.read()
+            with open(gz_path, "wb") as raw:
+                raw.write(gzip.compress(payload, compresslevel=6))
+        response = send_file(gz_path, mimetype=_STATIC_MIME.get(ext, "application/octet-stream"),
+                             conditional=True)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Vary"] = "Accept-Encoding"
+        response.headers["Cache-Control"] = "public, max-age=604800"
+        return response
+    except Exception:
+        logger.debug("precompressed static failed for %s", rel, exc_info=True)
+        return None
+
+
+@app.after_request
+def compress_and_cache(response):
+    """gzip для текстовых ответов + длинный кэш для статики.
+
+    Без этого HTML на 90 КБ и CSS уходили «как есть» — на мобильном
+    интернете это ощутимая задержка.
+    """
+    try:
+        # Статика: браузер не перекачивает файлы при каждом переходе
+        if request.path.startswith("/static/"):
+            if not response.headers.get("Cache-Control"):
+                response.headers["Cache-Control"] = "public, max-age=604800"
+        elif request.path in ("/sw.js", "/manifest.webmanifest"):
+            response.headers["Cache-Control"] = "no-cache"
+
+        if response.status_code != 200 or response.direct_passthrough:
+            return response
+        if response.headers.get("Content-Encoding"):
+            return response
+        if "gzip" not in (request.headers.get("Accept-Encoding") or ""):
+            return response
+        mimetype = (response.mimetype or "").lower()
+        if not any(mimetype.startswith(item) for item in COMPRESSIBLE_TYPES):
+            return response
+        data = response.get_data()
+        if len(data) < 800:
+            return response
+        compressed = gzip.compress(data, compresslevel=6)
+        if len(compressed) >= len(data) * 0.95:
+            return response
+        response.set_data(compressed)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Content-Length"] = str(len(compressed))
+        response.headers["Vary"] = "Accept-Encoding"
+        # Динамические страницы не кэшируем агрессивно
+        if mimetype.startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    except Exception:
+        logger.debug("compress_and_cache failed", exc_info=True)
     return response
 
 
