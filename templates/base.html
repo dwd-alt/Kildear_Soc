@@ -905,7 +905,19 @@
   </div>
 </div>
 
+<!-- Socket.IO client: несколько CDN, чтобы чат и звонки работали,
+     даже если основной CDN заблокирован провайдером. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+<script>
+  if (!window.io) {
+    document.write('<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js"><\/script>');
+  }
+</script>
+<script>
+  if (!window.io) {
+    document.write('<script src="https://unpkg.com/socket.io-client@4.7.2/dist/socket.io.min.js"><\/script>');
+  }
+</script>
 <div class="qp-overlay" id="qpOverlay" aria-hidden="true">
   <div class="qp-dialog" role="dialog" aria-modal="true" aria-label="Быстрый переход по сайту">
     <div class="qp-head">
